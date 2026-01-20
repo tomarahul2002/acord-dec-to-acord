@@ -1,0 +1,16 @@
+# Node
+node_modules/
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Env & secrets
+backend/.env
+
+# Temp runtime
+backend/tmp/
+
+# Generated PDFs
+*.pdf
