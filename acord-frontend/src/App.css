@@ -1,0 +1,157 @@
+.app-container {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  background: #f5f7fa;
+  font-family: Arial, sans-serif;
+}
+.main-heading {
+  font-size: 38px;
+  font-weight: 800;
+  margin-bottom: 12px;
+  margin-top: -50px;
+  color: #0f172a; /* darker navy */
+  letter-spacing: -0.5px;
+}
+.sub-heading {
+  font-size: 17px;
+  color: #475569;
+  margin-bottom: 50px;
+  text-align: center;
+  max-width: 620px;
+  line-height: 1.5;
+}
+.upload-card {
+  background: white;
+  padding: 30px 40px;
+  border-radius: 10px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+  width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.upload-label {
+  font-weight: 600;
+  color: #374151;
+}
+
+.file-input {
+  padding: 8px;
+}
+
+.file-name {
+  font-size: 14px;
+  color: #374151;
+}
+
+.upload-button {
+  padding: 12px;
+  background-color: #2563eb;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background-color 0.2s ease;
+}
+
+.upload-button:disabled {
+  background-color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.upload-button:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.success-text {
+  color: green;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.error-text {
+  color: red;
+  font-size: 14px;
+  font-weight: 600;
+}
+.custom-upload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  gap: 10px;
+}
+
+.upload-icon {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  transition: transform 0.2s ease;
+}
+
+.custom-upload:hover .upload-icon {
+  transform: scale(1.1);
+}
+.upload-icon {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  margin-bottom: 10px;
+}
+
+.custom-upload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  border: 2px dashed #cbd5e1;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.custom-upload:hover {
+  background-color: #f1f5f9;
+}
+
+.upload-icon {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+}
+/* Left-Right Layout */
+.content-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 80px;   /* 🔹 yaha se dono ke beech distance badhega */
+}
+
+.left-image img {
+  max-width: 420px;
+  width: 100%;
+  height: auto;
+
+  border-radius: 20px;          /* 🔹 Round corners */
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);  /* Optional: soft shadow */
+}
+
+/* Responsive for mobile */
+@media (max-width: 900px) {
+  .content-row {
+    flex-direction: column;
+  }
+
+  .left-image img {
+    max-width: 300px;
+    margin-bottom: 20px;
+  }
+}
