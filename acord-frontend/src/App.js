@@ -1,7 +1,5 @@
 import React, { useState, useRef } from "react";
 import "./App.css";
-import uploadIcon from "./upload-image.webp";
-import mainImage from "./main-image.png";
 
 function App() {
   const [file, setFile] = useState(null);
@@ -49,15 +47,12 @@ function App() {
     setLoading(false);
   };
 
-  // 🔹 BACK BUTTON → file retain
   const handleBackOnly = () => {
     setShowPreview(false);
     setPdfUrl(null);
     setMessage("");
-    // ❌ file clear nahi karna
   };
 
-  // 🔹 DOWNLOAD BUTTON → file clear
   const handleDownload = () => {
     if (!pdfUrl) return;
 
@@ -68,158 +63,239 @@ function App() {
     a.click();
     a.remove();
 
-    // 🔹 After download → full reset
     setShowPreview(false);
     setPdfUrl(null);
     setFile(null);
     setMessage("");
 
     if (fileInputRef.current) {
-      fileInputRef.current.value = ""; // clear file input
+      fileInputRef.current.value = "";
     }
   };
 
   return (
     <>
-      {/* 🔹 MAIN UPLOAD UI */}
+      {/* Main Upload UI */}
       {!showPreview && (
-        <div className="app-container">
-          <h1 className="main-heading">
-            Automated DEC to ACORD Form Conversion
-          </h1>
+        <div className="app-wrapper">
+          <div className="app-container">
+            {/* Header Section */}
+            <div className="header-section">
+              <div className="icon-badge">
+                <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="14 2 14 8 20 8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </div>
+              <h1 className="main-heading">
+                Automated DEC to ACORD<br />Form Conversion
+              </h1>
+              <p className="sub-heading">
+                Upload your insurance declaration page and instantly generate a validated ACORD form with AI-powered accuracy.
+              </p>
+            </div>
 
-          <p className="sub-heading">
-            Upload your insurance declaration page and instantly generate a validated ACORD form with AI-powered accuracy.
+            {/* Content Row */}
+            <div className="content-row">
+              {/* Left Feature Section */}
+              <div className="feature-showcase">
+                <div className="glow-effect"></div>
+                <div className="showcase-card">
+                  <div className="mock-document">
+                    <div className="doc-header"></div>
+                    <div className="doc-line full"></div>
+                    <div className="doc-line medium"></div>
+                    <div className="doc-button"></div>
+                  </div>
+                  
+                  <div className="features-grid">
+                    <div className="feature-item blue">
+                      <div className="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                        </svg>
+                      </div>
+                      <p className="feature-title">AI-Powered</p>
+                      <p className="feature-desc">Intelligent extraction</p>
+                    </div>
+                    
+                    <div className="feature-item indigo">
+                      <div className="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          <polyline points="14 2 14 8 20 8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                        </svg>
+                      </div>
+                      <p className="feature-title">Instant Results</p>
+                      <p className="feature-desc">Ready in seconds</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-          </p>
+              {/* Right Upload Card */}
+              <div className="upload-section">
+                <div className="upload-card">
+                  <h3 className="card-title">Upload Declaration Page</h3>
 
-          <div className="content-row">
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    onChange={(e) => setFile(e.target.files[0])}
+                    id="file-upload"
+                    ref={fileInputRef}
+                    style={{ display: "none" }}
+                  />
 
-  {/* LEFT IMAGE */}
-  <div className="left-image">
-    <img src={mainImage} alt="Main Visual" />
-  </div>
-
-  {/* RIGHT UPLOAD CARD */}
-  <div className="upload-card">
-    <label className="upload-label">
-      Upload Declaration Page (PDF)
-    </label>
-
-    <input
-      type="file"
-      accept="application/pdf"
-      onChange={(e) => setFile(e.target.files[0])}
-      id="file-upload"
-      ref={fileInputRef}
-      style={{ display: "none" }}
-    />
-
-    <label htmlFor="file-upload" className="custom-upload">
-      <img src={uploadIcon} alt="Upload" className="upload-icon" />
-      <p>Click to upload PDF</p>
-    </label>
-
-    {file && (
-      <p className="file-name">
-        Selected File: <strong>{file.name}</strong>
-      </p>
-    )}
-
-    <button
-      onClick={handleUpload}
-      disabled={loading}
-      className="upload-button"
-    >
-      {loading ? "Processing..." : "Upload & Generate ACORD"}
-    </button>
-
-    {message && (
-      <p
-        className={
-          message.includes("success")
-            ? "success-text"
-            : "error-text"
+                  <label htmlFor="file-upload" className="upload-zone">
+                    <div className="upload-icon-wrapper">
+                      <svg className="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                        <polyline points="17 8 12 3 7 8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                        <line x1="12" y1="3" x2="12" y2="15" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </div>
+                    <p className="upload-text">Click to upload PDF</p>
+                    <p className="upload-subtext">or drag and drop</p>
+                  </label>
+                {file && (
+  <div className="file-selected">
+    <svg className="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg>
+    <div className="file-info">
+      <p className="file-label">File selected</p>
+      <p className="file-name">{file.name}</p>
+    </div>
+    <button 
+      className="remove-file-btn" 
+      onClick={(e) => {
+        e.preventDefault();
+        setFile(null);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = "";
         }
-      >
-        {message}
-      </p>
-    )}
+      }}
+      title="Remove file"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+        <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+        <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
+    </button>
   </div>
-</div>
+)}
+                  <button
+                    onClick={handleUpload}
+                    disabled={loading}
+                    className="upload-button"
+                  >
+                    {loading ? (
+                      <>
+                        <div className="spinner"></div>
+                        Processing...
+                      </>
+                    ) : (
+                      <>
+                        <svg className="button-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          <polyline points="17 8 12 3 7 8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          <line x1="12" y1="3" x2="12" y2="15" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                        </svg>
+                        Upload & Generate ACORD
+                      </>
+                    )}
+                  </button>
 
+                  {message && (
+                    <div className={message.includes("success") ? "message success" : "message error"}>
+                      <svg className="message-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                        {message.includes("success") ? (
+                          <>
+                            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                            <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          </>
+                        ) : (
+                          <>
+                            <circle cx="12" cy="12" r="10" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                            <line x1="12" y1="8" x2="12" y2="12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                            <line x1="12" y1="16" x2="12.01" y2="16" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          </>
+                        )}
+                      </svg>
+                      <p className="message-text">{message}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Trust Indicators */}
+            <div className="trust-indicators">
+              <div className="trust-item">
+                <svg className="trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                Secure Processing
+              </div>
+              <div className="trust-item">
+                <svg className="trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                ACORD Compliant
+              </div>
+              <div className="trust-item">
+                <svg className="trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="22 4 12 14.01 9 11.01" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                Instant Results
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* 🔹 FULLSCREEN PDF PREVIEW */}
+      {/* Fullscreen PDF Preview */}
       {showPreview && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            width: "100vw",
-            height: "100vh",
-            backgroundColor: "#111827",
-            zIndex: 9999,
-            display: "flex",
-            flexDirection: "column",
-          }}
-        >
-          {/* Top Bar */}
-          <div
-            style={{
-              padding: "10px 20px",
-              backgroundColor: "#1f2937",
-              color: "white",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
-            <span>ACORD Form Preview</span>
+        <div className="preview-overlay">
+          <div className="preview-header">
+            <div className="preview-title">
+              <svg className="header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                <polyline points="14 2 14 8 20 8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              <span>ACORD Form Preview</span>
+            </div>
 
-            <div style={{ display: "flex", gap: "10px" }}>
-              <button
-                onClick={handleDownload}
-                style={{
-                  padding: "8px 14px",
-                  backgroundColor: "#2563eb",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                }}
-              >
+            <div className="preview-actions">
+              <button onClick={handleDownload} className="btn-download">
+                <svg className="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="7 10 12 15 17 10" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <line x1="12" y1="15" x2="12" y2="3" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
                 Download
               </button>
 
-              <button
-                onClick={handleBackOnly}
-                style={{
-                  padding: "8px 14px",
-                  backgroundColor: "#6b7280",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                }}
-              >
+              <button onClick={handleBackOnly} className="btn-back">
+                <svg className="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <line x1="19" y1="12" x2="5" y2="12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                  <polyline points="12 19 5 12 12 5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
                 Back
               </button>
             </div>
           </div>
 
-          {/* PDF Viewer */}
           <iframe
             src={pdfUrl}
             title="ACORD Full Preview"
-            style={{
-              flex: 1,
-              width: "100%",
-              border: "none",
-              backgroundColor: "white",
-            }}
+            className="preview-iframe"
           />
         </div>
       )}
