@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pdfrw import PdfReader, PdfWriter, PdfDict, PdfName
 from pdfrw.objects.pdfstring import PdfString
+from pdf2image import convert_from_path
+import pytesseract
 
 # ================== ENV ==================
 load_dotenv()
@@ -23,6 +25,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from pdf2image import convert_from_path
+import pytesseract
+
+POPPLER_PATH = r"D:\poppler-25.12.0\Library\bin"
+
+import pytesseract
+
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+def extract_text_from_scanned_pdf(pdf_path: str) -> str:
+    text = ""
+
+    try:
+        images = convert_from_path(
+            pdf_path,
+            dpi=300,
+            poppler_path=POPPLER_PATH
+        )
+    except Exception as e:
+        print("❌ OCR failed at pdf2image:", e)
+        return ""
+
+    for img in images:
+        page_text = pytesseract.image_to_string(img)
+        if page_text:
+            text += page_text + "\n"
+
+    return text.strip()
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "tmp")
@@ -202,6 +234,11 @@ async def upload_pdf(file: UploadFile = File(...)):
         f.write(await file.read())
 
     extracted_text = extract_text_from_pdf_local(file_path)
+
+    # Fallback to OCR if scanned PDF
+    if not extracted_text or len(extracted_text) < 50:
+        print("⚠️ No readable text found, running OCR...")
+        extracted_text = extract_text_from_scanned_pdf(file_path)
     print("TEXT LENGTH:", len(extracted_text))
 
     declaration_json = extract_declaration_json(extracted_text)
@@ -267,6 +304,11 @@ async def analyze_dec(file: UploadFile = File(...)):
 
     # 2. Extract text from DEC
     extracted_text = extract_text_from_pdf_local(file_path)
+
+    # Fallback to OCR if scanned PDF
+    if not extracted_text or len(extracted_text) < 50:
+        print("⚠️ No readable text found, running OCR...")
+        extracted_text = extract_text_from_scanned_pdf(file_path)
 
     # 3. (Optional) Still detect insurance type – only for display
     classification_prompt = f"""
@@ -338,6 +380,11 @@ async def fill_selected_acord(
     # 2. Extract text from DEC
     extracted_text = extract_text_from_pdf_local(file_path)
 
+    # Fallback to OCR if scanned PDF
+    if not extracted_text or len(extracted_text) < 50:
+        print("⚠️ No readable text found, running OCR...")
+        extracted_text = extract_text_from_scanned_pdf(file_path)
+
     # 3. Extract declaration JSON
     declaration_json = extract_declaration_json(extracted_text)
 
@@ -385,4 +432,3 @@ async def fill_selected_acord(
             media_type="application/pdf",
             filename=f"{form.form_code}_Final.pdf"
         )
-
