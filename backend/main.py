@@ -3,7 +3,7 @@ import json
 import pdfplumber
 from groq import Groq
 from dotenv import load_dotenv
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pdfrw import PdfReader, PdfWriter, PdfDict, PdfName
@@ -180,7 +180,14 @@ def fill_acord_pdf(template_path: str, output_path: str, data: dict):
                     annot.AP = None
 
     PdfWriter().write(output_path, pdf)
+def flatten_pdf(input_path: str, output_path: str):
+    pdf = PdfReader(input_path)
 
+    # Remove AcroForm (this locks the fields)
+    if pdf.Root.AcroForm:
+        pdf.Root.AcroForm = None
+
+    PdfWriter().write(output_path, pdf)
 # ================== HOME ==================
 @app.get("/")
 def home():
@@ -231,3 +238,151 @@ async def upload_pdf(file: UploadFile = File(...)):
         media_type="application/pdf",
         filename="ACORD_0006_Filled.pdf"
     )
+
+from database import SessionLocal, AcordForm
+
+@app.get("/test-forms")
+def test_forms():
+    db = SessionLocal()
+    forms = db.query(AcordForm).all()
+    db.close()
+
+    result = []
+    for f in forms:
+        result.append({
+            "id": f.id,
+            "form_code": f.form_code,
+            "form_name": f.form_name,
+            "insurance_type": f.insurance_type,
+            "template_path": f.template_path
+        })
+
+    return result
+@app.post("/analyze-dec")
+async def analyze_dec(file: UploadFile = File(...)):
+    # 1. Save uploaded DEC
+    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    with open(file_path, "wb") as f:
+        f.write(await file.read())
+
+    # 2. Extract text from DEC
+    extracted_text = extract_text_from_pdf_local(file_path)
+
+    # 3. (Optional) Still detect insurance type – only for display
+    classification_prompt = f"""
+You are an insurance classifier.
+
+From this declaration page text, identify:
+- insurance_type (General Liability, Aviation, Property, Workers Comp, etc.)
+
+If unsure, return:
+{{ "insurance_type": null }}
+
+Return ONLY JSON.
+
+Text:
+\"\"\"
+{extracted_text[:6000]}
+\"\"\"
+"""
+
+    response = client.chat.completions.create(
+        model="llama-3.1-8b-instant",
+        messages=[{"role": "user", "content": classification_prompt}],
+        temperature=0
+    )
+
+    raw = response.choices[0].message.content.strip()
+
+    if raw.startswith("```"):
+        raw = raw.replace("```json", "").replace("```", "").strip()
+
+    try:
+        classification = json.loads(raw)
+    except:
+        classification = {"insurance_type": None, "_raw": raw}
+
+    detected_type = classification.get("insurance_type")
+
+    # 4. TEMP FOR TESTING: Fetch ALL ACORD forms (no filtering)
+    db = SessionLocal()
+    forms = db.query(AcordForm).all()
+
+    matched_forms = []
+    for f in forms:
+        matched_forms.append({
+            "id": f.id,
+            "form_code": f.form_code,
+            "form_name": f.form_name,
+            "insurance_type": f.insurance_type
+        })
+
+    db.close()
+
+    return {
+        "detected_insurance_type": detected_type,
+        "matched_forms": matched_forms,
+        "used_fallback": False
+    }
+
+@app.post("/fill-selected-acord")
+async def fill_selected_acord(
+    file: UploadFile = File(...),
+    form_id: int = Form(...)
+):
+    # 1. Save uploaded DEC
+    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    with open(file_path, "wb") as f:
+        f.write(await file.read())
+
+    # 2. Extract text from DEC
+    extracted_text = extract_text_from_pdf_local(file_path)
+
+    # 3. Extract declaration JSON
+    declaration_json = extract_declaration_json(extracted_text)
+
+    # 4. Get selected ACORD form from DB
+    db = SessionLocal()
+    form = db.query(AcordForm).filter(AcordForm.id == form_id).first()
+    db.close()
+
+    if not form:
+        return {"error": "Selected ACORD form not found in database"}
+
+    template_path = os.path.join(BASE_DIR, form.template_path)
+
+    # 5. Extract ACORD schema
+    acord_schema_json = extract_acord_form_schema(template_path)
+
+    # 6. Map DEC → ACORD
+    mapped_acord_json = map_json_with_ai(
+        declaration_json,
+        acord_schema_json
+    )
+
+        # Preview editable PDF
+    editable_pdf_path = os.path.join(
+        UPLOAD_DIR,
+        f"FILLED_{form.form_code}_EDITABLE.pdf"
+    )
+
+    fill_acord_pdf(
+            template_path,
+            editable_pdf_path,
+            mapped_acord_json
+        )
+
+        # Final locked PDF for download
+    locked_pdf_path = os.path.join(
+            UPLOAD_DIR,
+            f"FILLED_{form.form_code}_LOCKED.pdf"
+        )
+
+    flatten_pdf(editable_pdf_path, locked_pdf_path)
+
+    return FileResponse(
+            locked_pdf_path,
+            media_type="application/pdf",
+            filename=f"{form.form_code}_Final.pdf"
+        )
+

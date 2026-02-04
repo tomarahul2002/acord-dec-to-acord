@@ -14,3 +14,19 @@ backend/tmp/
 
 # Generated PDFs
 *.pdf
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Environment
+.env
+
+# Database / temp
+backend/acord_forms.db
+backend/tmp/
+
+# Node
+node_modules/
+
