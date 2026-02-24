@@ -1,0 +1,231 @@
+import os
+import json
+import pdfplumber
+from groq import Groq
+from dotenv import load_dotenv
+from fastapi import FastAPI, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pdfrw import PdfReader, PdfWriter, PdfDict, PdfName
+from pdfrw.objects.pdfstring import PdfString
+
+# ================== ENV ==================
+load_dotenv()
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+# ================== FASTAPI ==================
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # dev only
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UPLOAD_DIR = os.path.join(BASE_DIR, "tmp")
+TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# ================== PDF TEXT EXTRACTION ==================
+def extract_text_from_pdf_local(pdf_path: str) -> str:
+    text = ""
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in pdf.pages:
+            page_text = page.extract_text()
+            if page_text:
+                text += page_text + "\n"
+    return text.strip()
+
+# ================== AI DECLARATION EXTRACTION ==================
+def extract_declaration_json(text: str) -> dict:
+    if not text or len(text) < 50:
+        return {
+            "_error": "No readable text extracted from PDF",
+            "_raw_text_length": len(text)
+        }
+
+    text = text[:8000]
+
+    prompt = f"""
+You are an insurance document data extractor.
+
+Extract ALL useful insurance-related information from the text.
+
+Rules:
+- Do NOT guess values
+- If unsure, omit the field
+- Return ONLY valid JSON
+- No explanations
+- No markdown
+
+Text:
+\"\"\"
+{text}
+\"\"\"
+"""
+
+    response = client.chat.completions.create(
+        model="llama-3.1-8b-instant",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0
+    )
+
+    raw = (response.choices[0].message.content or "").strip()
+
+    print("\n===== RAW EXTRACTION OUTPUT =====")
+    print(raw)
+    print("===== END RAW EXTRACTION OUTPUT =====\n")
+
+    if raw.startswith("```"):
+        raw = raw.replace("```json", "").replace("```", "").strip()
+
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return {
+            "_error": "Invalid JSON from extraction AI",
+            "_raw_output": raw[:500]
+        }
+
+# ================== ACORD FORM SCHEMA EXTRACTION ==================
+def extract_acord_form_schema(template_pdf_path: str) -> dict:
+    if not os.path.exists(template_pdf_path):
+        return {
+            "_error": "ACORD template not found",
+            "_expected_path": template_pdf_path
+        }
+
+    pdf = PdfReader(template_pdf_path)
+    schema = {}
+
+    for page in pdf.pages:
+        if not page.Annots:
+            continue
+        for annot in page.Annots:
+            if annot.Subtype == PdfName.Widget and annot.T:
+                schema[annot.T.to_unicode().strip()] = None
+
+    return schema
+
+# ================== AI MAPPING (JSON A → JSON B) ==================
+def map_json_with_ai(json_a: dict, json_b: dict) -> dict:
+    prompt = f"""
+You are a data-mapping engine.
+
+JSON A is extracted insurance data.
+JSON B is the ACORD form schema.
+
+Instructions:
+- Populate JSON B using values from JSON A
+- Match semantically, not by key name
+- Do NOT add or remove keys
+- If value not found, keep null
+- Do NOT guess values
+- Return ONLY valid JSON
+- No explanations or markdown
+
+JSON A:
+{json.dumps(json_a, indent=2)}
+
+JSON B:
+{json.dumps(json_b, indent=2)}
+"""
+
+    response = client.chat.completions.create(
+        model="llama-3.1-8b-instant",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0
+    )
+
+    raw = (response.choices[0].message.content or "").strip()
+
+    print("\n===== RAW MAPPING OUTPUT =====")
+    print(raw)
+    print("===== END RAW MAPPING OUTPUT =====\n")
+
+    if raw.startswith("```"):
+        raw = raw.replace("```json", "").replace("```", "").strip()
+
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return {
+            "_error": "Invalid JSON from mapping AI",
+            "_raw_output": raw[:500]
+        }
+
+# ================== PDF FILLING ==================
+def fill_acord_pdf(template_path: str, output_path: str, data: dict):
+    pdf = PdfReader(template_path)
+
+    if pdf.Root.AcroForm:
+        pdf.Root.AcroForm.update(
+            PdfDict(NeedAppearances=PdfName("true"))
+        )
+
+    for page in pdf.pages:
+        if not page.Annots:
+            continue
+        for annot in page.Annots:
+            if annot.Subtype == PdfName.Widget and annot.T:
+                field_name = annot.T.to_unicode().strip()
+                if field_name in data and data[field_name] is not None:
+                    annot.V = PdfString.encode(str(data[field_name]))
+                    annot.AP = None
+
+    PdfWriter().write(output_path, pdf)
+
+# ================== HOME ==================
+@app.get("/")
+def home():
+    return {"message": "Backend running"}
+
+# ================== MAIN API ==================
+@app.post("/upload-pdf")
+async def upload_pdf(file: UploadFile = File(...)):
+    file_path = os.path.join(UPLOAD_DIR, file.filename)
+
+    with open(file_path, "wb") as f:
+        f.write(await file.read())
+
+    extracted_text = extract_text_from_pdf_local(file_path)
+    print("TEXT LENGTH:", len(extracted_text))
+
+    declaration_json = extract_declaration_json(extracted_text)
+
+    acord_template_path = os.path.join(
+        TEMPLATE_DIR,
+        "ACORD_0006_2009_05_Acroform.pdf"
+    )
+
+    acord_schema_json = extract_acord_form_schema(acord_template_path)
+
+    mapped_acord_json = map_json_with_ai(
+        declaration_json,
+        acord_schema_json
+    )
+
+    print("\n===== FINAL MAPPED ACORD DATA =====")
+    print(json.dumps(mapped_acord_json, indent=2))
+    print("===== END FINAL MAPPED DATA =====\n")
+
+    output_pdf_path = os.path.join(
+        UPLOAD_DIR,
+        "ACORD_0006_FILLED.pdf"
+    )
+
+    fill_acord_pdf(
+        acord_template_path,
+        output_pdf_path,
+        mapped_acord_json
+    )
+
+    return FileResponse(
+        output_pdf_path,
+        media_type="application/pdf",
+        filename="ACORD_0006_Filled.pdf"
+    )
