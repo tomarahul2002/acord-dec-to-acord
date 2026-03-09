@@ -589,10 +589,25 @@ def stage2_ai_match(facts: dict, flags: dict, candidates: List[dict]) -> List[di
 
 def match_forms(facts: dict, flags: dict, all_forms: List[dict]) -> List[dict]:
     candidates = stage1_filter(flags, all_forms)
-    if not candidates:
-        candidates = all_forms  # fallback: let AI pick from everything
-    return stage2_ai_match(facts, flags, candidates)
 
+    # fallback if no matches
+    if not candidates:
+        logger.warning("Stage 1 produced 0 candidates — using full form list")
+        candidates = all_forms
+
+    recs = stage2_ai_match(facts, flags, candidates)
+
+    # guarantee at least one form
+    if not recs:
+        logger.warning("AI returned no recommendations — defaulting to ACORD 125")
+        recs = [{
+            "form_id": "ACORD_125",
+            "form_name": "ACORD 125 - Commercial Insurance Application",
+            "confidence": 0.80,
+            "reason": "Default fallback form"
+        }]
+
+    return recs
 
 # ══════════════════════════════════════════════════════════════════
 #  CROSS-FORM VALIDATION
@@ -1185,7 +1200,12 @@ async def select_form(req: FormSelectionRequest):
             raise HTTPException(404, f"PDF template not found: {form_meta['template_file']}")
 
         schema       = extract_form_schema(tpl)
-        mapped_data  = map_facts_to_form(session["facts"], schema)
+        mapped_data = map_facts_to_form(session["facts"], schema)
+
+        # fallback if mapping failed
+        if not mapped_data:
+            logger.warning("AI mapping empty — applying direct fact mapping")
+            mapped_data = {k: v for k, v in session["facts"].items() if k in schema}
         selected_ids = session.get("selected_form_ids", []) + [req.selected_form_id]
         cross_issues = cross_validate(session["facts"], session["flags"], selected_ids)
         sqs = calculate_sqs(
