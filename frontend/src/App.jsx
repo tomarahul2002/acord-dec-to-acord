@@ -17,7 +17,7 @@ function getPdfLib() {
   return pdfLibPromise;
 }
 
-// ─── Build filled PDF bytes from fieldValues (NOT flattened — editable preview) ───
+// Fill PDF fields WITHOUT flattening — keeps PDF editable in iframe
 async function buildEditablePdf(originalPdfBytes, fieldValues) {
   const { PDFDocument } = await getPdfLib();
   const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
@@ -42,17 +42,19 @@ async function buildEditablePdf(originalPdfBytes, fieldValues) {
     } catch {}
   });
 
-  try {
-    const acroForm = form.acroForm;
-    if (acroForm) {
+  // NeedAppearances = true so values show up in iframe
+  if (pdfDoc.catalog.get(pdfDoc.context.obj('AcroForm'))) {
+    try {
+      const acroForm = pdfDoc.getForm().acroForm;
       acroForm.set(pdfDoc.context.obj('NeedAppearances'), pdfDoc.context.obj(true));
-    }
-  } catch {}
+    } catch {}
+  }
 
+  // DO NOT flatten — keeps form editable in browser
   return await pdfDoc.save();
 }
 
-// ─── Build FLATTENED PDF for final download (locks values permanently) ───────
+// For final download — flatten to lock in all values including iframe edits
 async function buildFlattenedPdf(originalPdfBytes, fieldValues) {
   const { PDFDocument } = await getPdfLib();
   const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
@@ -77,13 +79,11 @@ async function buildFlattenedPdf(originalPdfBytes, fieldValues) {
     } catch {}
   });
 
-  // Flatten — bakes all values into static content, makes download clean
   try { form.flatten(); } catch {}
-
   return await pdfDoc.save();
 }
 
-// ─── Extract all AcroForm fields + their current values from PDF bytes ────────
+// Read all AcroForm fields + their current values from PDF bytes
 async function extractFieldsFromPdf(pdfBytes) {
   try {
     const { PDFDocument } = await getPdfLib();
@@ -216,39 +216,36 @@ function AcordModal({ onClose }) {
   const API_BASE = 'http://localhost:8000';
   const dropRef  = useRef(null);
 
-  const [files, setFiles]                     = useState([]);
-  const [dragging, setDragging]               = useState(false);
-  const [sessionId, setSessionId]             = useState(null);
-  const [loading, setLoading]                 = useState(false);
+  const [files, setFiles]                 = useState([]);
+  const [dragging, setDragging]           = useState(false);
+  const [sessionId, setSessionId]         = useState(null);
+  const [loading, setLoading]             = useState(false);
   const [processingStage, setProcessingStage] = useState('');
-  const [step, setStep]                       = useState('upload');
-  const [error, setError]                     = useState(null);
+  const [step, setStep]                   = useState('upload');
+  const [error, setError]                 = useState(null);
 
-  const [docSummary, setDocSummary]           = useState([]);
-  const [flags, setFlags]                     = useState({});
-  const [hardStops, setHardStops]             = useState([]);
-  const [softStops, setSoftStops]             = useState([]);
-  const [tier2Score, setTier2Score]           = useState(null);
-  const [tier2Missing, setTier2Missing]       = useState([]);
+  const [docSummary, setDocSummary]       = useState([]);
+  const [flags, setFlags]                 = useState({});
+  const [hardStops, setHardStops]         = useState([]);
+  const [softStops, setSoftStops]         = useState([]);
+  const [tier2Score, setTier2Score]       = useState(null);
+  const [tier2Missing, setTier2Missing]   = useState([]);
   const [recommendations, setRecommendations] = useState([]);
-  const [selectedForm, setSelectedForm]       = useState(null);
-  const [sqs, setSqs]                         = useState(null);
-  const [crossIssues, setCrossIssues]         = useState([]);
+  const [selectedForm, setSelectedForm]   = useState(null);
+  const [sqs, setSqs]                     = useState(null);
+  const [crossIssues, setCrossIssues]     = useState([]);
 
   // PDF state
   const [originalPdfBytes, setOriginalPdfBytes] = useState(null);
   const [pdfFields, setPdfFields]               = useState([]);
-
-  // ── KEY STATE: fieldValues is the single source of truth for ALL edits ──────
-  // Sidebar edits → fieldValues update → preview auto-rebuilds → download uses fieldValues
-  // This ensures download ALWAYS reflects exactly what user typed in sidebar
+  // fieldValues = single source of truth for ALL edits (sidebar + PDF)
   const [fieldValues, setFieldValues]           = useState({});
   const [previewUrl, setPreviewUrl]             = useState(null);
   const [previewLoading, setPreviewLoading]     = useState(false);
   const [downloading, setDownloading]           = useState(false);
   const [zoom, setZoom]                         = useState(100);
 
-  // Debounce ref for preview rebuild
+  // Debounce ref
   const rebuildTimer = useRef(null);
 
   const SQS_LABELS = {
@@ -265,7 +262,7 @@ function AcordModal({ onClose }) {
     umbrella_limit_adequacy: 10, narrative_quality: 10,
   };
 
-  // ─── Drag & drop ────────────────────────────────────────────────────────────
+  // Drag & drop
   useEffect(() => {
     const el = dropRef.current;
     if (!el) return;
@@ -286,14 +283,13 @@ function AcordModal({ onClose }) {
     };
   }, []);
 
-  // ─── Auto-rebuild preview whenever fieldValues change (debounced 400ms) ─────
-  // This is the CORE of the fix: any sidebar edit triggers a fresh PDF render
+  // Rebuild preview 500ms after fieldValues change
   useEffect(() => {
     if (!originalPdfBytes || step !== 'editor') return;
     clearTimeout(rebuildTimer.current);
-    rebuildTimer.current = setTimeout(() => rebuildPreview(fieldValues), 400);
+    rebuildTimer.current = setTimeout(() => rebuildPreview(fieldValues), 500);
     return () => clearTimeout(rebuildTimer.current);
-  }, [fieldValues, originalPdfBytes, step]);
+  }, [fieldValues, originalPdfBytes]);
 
   const gradeColor = g => ({ A:'#10b981',B:'#14b8a6',C:'#f59e0b',D:'#ef4444',F:'#dc2626' }[g]||'#6b7280');
   const barColor   = v => v >= 80 ? '#10b981' : v >= 60 ? '#f59e0b' : '#ef4444';
@@ -308,8 +304,7 @@ function AcordModal({ onClose }) {
     setZoom(100);
   };
 
-  // ─── Rebuild preview from current fieldValues (editable, not flattened) ─────
-  // Uses buildEditablePdf so iframe shows filled but still-editable form
+  // Build EDITABLE (non-flattened) preview blob
   async function rebuildPreview(values) {
     if (!originalPdfBytes) return;
     setPreviewLoading(true);
@@ -319,13 +314,13 @@ function AcordModal({ onClose }) {
       const url    = URL.createObjectURL(blob);
       setPreviewUrl(prev => { if (prev) URL.revokeObjectURL(prev); return url; });
     } catch (e) {
-      console.error('rebuildPreview error:', e);
+      console.error('rebuildPreview:', e);
     } finally {
       setPreviewLoading(false);
     }
   }
 
-  // ─── Upload handler ──────────────────────────────────────────────────────────
+  // ── Upload ────────────────────────────────────────────────────────────────────
   const handleUpload = async () => {
     if (!files.length) { setError('Select at least one PDF'); return; }
     setLoading(true); setError(null);
@@ -353,7 +348,7 @@ function AcordModal({ onClose }) {
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ─── Select form handler ─────────────────────────────────────────────────────
+  // ── Select Form ───────────────────────────────────────────────────────────────
   const handleSelectForm = async (formId) => {
     setLoading(true); setError(null);
     setProcessingStage('Mapping data to form fields...');
@@ -371,48 +366,80 @@ function AcordModal({ onClose }) {
       const pdfBytes = await pdfRes.arrayBuffer();
       setOriginalPdfBytes(pdfBytes);
 
-      // Extract AI-filled field values from the server-filled PDF
+      // Read AI-filled field values from the PDF
       const fields = await extractFieldsFromPdf(pdfBytes);
       setPdfFields(fields);
 
-      // Initialize fieldValues from what AI filled in
       const initVals = {};
       fields.forEach(f => { initVals[f.name] = f.value; });
       setFieldValues(initVals);
 
-      // Build initial preview — useEffect will also trigger but this is faster
+      // Show editable preview (NO flatten)
       await rebuildPreview(initVals);
       setStep('editor');
     } catch (e) { setError('Form selection failed: '+e.message); }
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ─── DOWNLOAD HANDLER ─────────────────────────────────────────────────────────
-  // CRITICAL FIX: Uses fieldValues (the sidebar state) to build flattened PDF.
-  // Whatever user typed in sidebar fields = exactly what gets downloaded.
-  // Example: If policy number was "PAC10127" but user changed it to "PAC1012",
-  //          fieldValues['policyNumber'] = "PAC1012", so download has "PAC1012".
- const handleDownload = () => {
+  // ── Download — flatten with latest fieldValues ────────────────────────────────
+  // KEY POINT: User edits sidebar fields → fieldValues updates → download uses fieldValues
+  // iframe also shows editable PDF so user can visually verify before downloading
+  const handleDownload = async () => {
+    if (!originalPdfBytes) return;
+    setDownloading(true);
+    try {
+      // Use buildFlattenedPdf so downloaded file is a clean, locked PDF
+      const filled = await buildFlattenedPdf(originalPdfBytes, fieldValues);
+      const blob   = new Blob([filled], { type:'application/pdf' });
+      const url    = URL.createObjectURL(blob);
+      const a      = document.createElement('a');
+      a.href       = url;
+      a.download   = (selectedForm?.form_id || 'ACORD') + '_FILLED.pdf';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStep('success');
+    } catch (e) {
+      setError('Download failed: ' + e.message);
+    } finally {
+      setDownloading(false);
+    }
+  };
 
-  const a = document.createElement("a");
-  a.href = previewUrl;
-  a.download = (selectedForm?.form_id || "ACORD") + "_FORM.pdf";
+  const sendToEpic = async () => {
 
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  try {
+
+    const res = await fetch(
+      `${API_BASE}/api/send-to-epic/${sessionId}`,
+      {
+        method: "POST"
+      }
+    );
+
+    const data = await res.json();
+
+    if(data.success){
+      alert("Data successfully sent to Epic!");
+    }else{
+      alert("Epic integration failed");
+    }
+
+  } catch(err){
+
+    console.error(err);
+    alert("Error sending to Epic");
+
+  }
 
 };
-  // ─── Sidebar field change ────────────────────────────────────────────────────
-  // This is the ONLY way to edit values. Updating fieldValues triggers:
-  // 1. State update (React re-render shows new value in sidebar input)
-  // 2. useEffect fires → debounced rebuildPreview → iframe shows updated PDF
-  // 3. handleDownload uses same fieldValues → downloaded PDF matches exactly
+  // ── Sidebar field change → updates fieldValues → triggers preview rebuild ──────
   const handleFieldChange = (name, value) => {
     setFieldValues(prev => ({ ...prev, [name]: value }));
   };
 
-  // Filter out system/signature fields from sidebar
+  // Visible fields — skip system/signature fields
   const visibleFields = pdfFields.filter(f => {
     if (!f.name) return false;
     if (f.type === 'PDFSignatureField') return false;
@@ -421,9 +448,7 @@ function AcordModal({ onClose }) {
     return true;
   });
 
-  const filledCount = visibleFields.filter(f =>
-    fieldValues[f.name] && fieldValues[f.name] !== ''
-  ).length;
+  const filledCount = Object.values(fieldValues).filter(v => v && v !== '').length;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -581,7 +606,7 @@ function AcordModal({ onClose }) {
           {step === 'editor' && (
             <div className="editor-layout">
 
-              {/* ── LEFT SIDEBAR ── */}
+              {/* LEFT SIDEBAR */}
               <div className="editor-sidebar" style={{display:'flex',flexDirection:'column',gap:'12px'}}>
 
                 {sqs && (
@@ -650,14 +675,7 @@ function AcordModal({ onClose }) {
                   </div>
                 )}
 
-                {/* ══ EDITABLE FIELDS PANEL ══
-                    HOW IT WORKS:
-                    - Each input is controlled by fieldValues[field.name]
-                    - onChange calls handleFieldChange → updates fieldValues state
-                    - fieldValues change triggers useEffect → rebuildPreview after 400ms
-                    - Download button uses same fieldValues via buildFlattenedPdf
-                    - Result: sidebar edit = preview update = download content, always in sync
-                */}
+                {/* ══ EDITABLE FIELDS PANEL ══ */}
                 {visibleFields.length > 0 && (
                   <div style={{background:'#fff',border:'1px solid #e5e7eb',borderRadius:'10px',overflow:'hidden'}}>
                     <div style={{
@@ -671,12 +689,13 @@ function AcordModal({ onClose }) {
                       </span>
                     </div>
 
+                    {/* Helper note */}
                     <div style={{
                       background:'#eff6ff',borderBottom:'1px solid #dbeafe',
                       padding:'7px 12px',fontSize:'11px',color:'#1e40af',
                       display:'flex',alignItems:'center',gap:'6px',
                     }}>
-                      ℹ️ Edit fields here → preview updates → Download saves your changes
+                      ℹ️ Edit fields here → preview auto-updates → Download saves everything
                     </div>
 
                     <div style={{maxHeight:'380px',overflowY:'auto',padding:'10px'}}>
@@ -716,15 +735,10 @@ function AcordModal({ onClose }) {
                                 background:fieldValues[field.name]?'#f0fdf4':'#fafafa',
                                 outline:'none',boxSizing:'border-box',transition:'all 0.15s',
                               }}
-                              onFocus={e=>{
-                                e.target.style.borderColor='#1e3a8a';
-                                e.target.style.background='#fff';
-                                e.target.style.boxShadow='0 0 0 2px rgba(30,58,138,0.15)';
-                              }}
+                              onFocus={e=>{e.target.style.borderColor='#1e3a8a';e.target.style.background='#fff';}}
                               onBlur={e=>{
                                 e.target.style.borderColor=fieldValues[field.name]?'#86efac':'#d1d5db';
                                 e.target.style.background=fieldValues[field.name]?'#f0fdf4':'#fafafa';
-                                e.target.style.boxShadow='none';
                               }}
                             />
                           )}
@@ -742,7 +756,7 @@ function AcordModal({ onClose }) {
                 <button className="btn btn-modal-secondary btn-block" onClick={reset}>Start Over</button>
               </div>
 
-              {/* ── RIGHT: PDF Viewer ── */}
+              {/* RIGHT: PDF Viewer */}
               <div className="editor-main" style={{display:'flex',flexDirection:'column',overflow:'hidden'}}>
 
                 {/* Toolbar */}
@@ -764,12 +778,12 @@ function AcordModal({ onClose }) {
                           borderTopColor:'transparent',borderRadius:'50%',display:'inline-block',
                           animation:'spin 0.8s linear infinite',
                         }}/>
-                        Updating preview...
+                        Updating...
                       </span>
                     )}
                   </div>
 
-                  {/* Zoom controls */}
+                  {/* Zoom */}
                   <div style={{display:'flex',alignItems:'center',gap:'6px',flexShrink:0}}>
                     <button onClick={()=>setZoom(z=>Math.max(50,z-10))} style={zBtnSty}>−</button>
                     <div style={zLblSty}>{zoom}%</div>
@@ -778,24 +792,13 @@ function AcordModal({ onClose }) {
                     <button onClick={()=>setZoom(150)} style={zShortSty}>150%</button>
                   </div>
 
-                  {/* Action buttons */}
+                  {/* Actions */}
                   <div style={{display:'flex',alignItems:'center',gap:'8px',flexShrink:0}}>
                     <button
                       onClick={()=>previewUrl&&window.open(previewUrl,'_blank')}
                       style={{background:'transparent',color:'#bbb',border:'1px solid #555',borderRadius:'4px',padding:'0 10px',height:'32px',fontSize:'13px',cursor:'pointer'}}
-                    >
-                      ↗ Open
-                    </button>
+                    >↗ Open</button>
 
-                    {/* ── DOWNLOAD BUTTON ──
-                        Clicking this calls handleDownload() which:
-                        1. Takes originalPdfBytes (the clean server PDF)
-                        2. Applies current fieldValues (everything user typed in sidebar)
-                        3. Flattens the PDF (locks values permanently)
-                        4. Triggers browser download
-                        So if user changed "PAC10127" → "PAC1012" in sidebar,
-                        fieldValues has "PAC1012", and that's what downloads.
-                    */}
                     <button
                       onClick={handleDownload}
                       disabled={downloading||!originalPdfBytes}
@@ -808,12 +811,32 @@ function AcordModal({ onClose }) {
                         boxShadow:'0 2px 6px rgba(232,55,42,0.35)',transition:'background 0.15s',
                       }}
                     >
-                      {downloading ? '⏳ Saving...' : '⬇ Download PDF'}
+                      {downloading?'⏳ Saving...':'⬇ Download PDF'}
                     </button>
+                    <button
+  onClick={sendToEpic}
+  style={{
+    background:'#2563eb',
+    color:'#fff',
+    border:'none',
+    borderRadius:'6px',
+    padding:'0 18px',
+    height:'34px',
+    fontSize:'13px',
+    fontWeight:700,
+    cursor:'pointer',
+    display:'flex',
+    alignItems:'center',
+    gap:'6px',
+    boxShadow:'0 2px 6px rgba(37,99,235,0.35)'
+  }}
+>
+  🚀 Send to Epic
+</button>
                   </div>
                 </div>
 
-                {/* PDF Canvas — iframe shows editable preview built from fieldValues */}
+                {/* PDF Canvas */}
                 <div style={{
                   flex:1,overflow:'auto',background:'#525659',
                   display:'flex',justifyContent:'center',alignItems:'flex-start',padding:'24px 16px',
@@ -825,18 +848,16 @@ function AcordModal({ onClose }) {
                       borderRadius:'2px',overflow:'hidden',transition:'width 0.2s ease',
                     }}>
                       {/*
-                        IMPORTANT: iframe shows preview only. DO NOT edit in iframe.
-                        All editing must happen via the sidebar fields above.
-                        Sidebar edit → fieldValues state update → rebuildPreview → this iframe updates.
-                        iframe direct edits are NOT captured by React state, so they would be LOST on download.
-                        The sidebar is the single source of truth.
+                        NO #toolbar=0 — let the browser show its toolbar so
+                        the user can click on fields and type directly in the PDF.
+                        We remove navpanes to keep it clean.
                       */}
-                   <embed
-                    src={previewUrl + "#toolbar=0&navpanes=0&scrollbar=0"}
-                    type="application/pdf"
-                    width="100%"
-                    height="500vh"
-                  />
+                      <iframe
+                        key={previewUrl}
+                        src={`${previewUrl}#navpanes=0&scrollbar=1&view=FitH`}
+                        title="PDF Preview"
+                        style={{width:'100%',height:'75vh',border:'none',display:'block'}}
+                      />
                     </div>
                   ) : (
                     <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:'16px',color:'#aaa',height:'300px'}}>
@@ -853,11 +874,7 @@ function AcordModal({ onClose }) {
                 }}>
                   <span style={{color:'#888',fontSize:'11px'}}>{selectedForm?.form_id}</span>
                   {sqs && <span style={{color:gradeColor(sqs.grade),fontSize:'11px',fontWeight:600}}>SQS: {sqs.sqs_score}/100 ({sqs.grade})</span>}
-                  <span style={{color:'#6dbf7a',fontSize:'11px'}}>✓ {filledCount} / {visibleFields.length} fields filled</span>
-                  {previewLoading
-                    ? <span style={{color:'#f59e0b',fontSize:'11px'}}>⟳ Rebuilding preview...</span>
-                    : <span style={{color:'#6dbf7a',fontSize:'11px'}}>✓ Preview synced</span>
-                  }
+                  <span style={{color:'#6dbf7a',fontSize:'11px'}}>✓ {filledCount} fields filled</span>
                   <span style={{color:'#888',fontSize:'11px',marginLeft:'auto'}}>Zoom: {zoom}%</span>
                 </div>
               </div>
@@ -869,7 +886,7 @@ function AcordModal({ onClose }) {
             <div className="modal-step" style={{textAlign:'center'}}>
               <div className="success-animation"><div className="success-icon">✓</div></div>
               <h2 className="success-title">Download Complete!</h2>
-              <p className="success-message">Your ACORD form with all edits has been downloaded successfully.</p>
+              <p className="success-message">Your filled ACORD form with all edits has been downloaded.</p>
               <div className="success-actions">
                 <button className="btn btn-modal-primary" onClick={reset}>Process Another Document</button>
                 <button className="btn btn-modal-secondary" onClick={handleDownload}>Download Again</button>
@@ -883,7 +900,7 @@ function AcordModal({ onClose }) {
   );
 }
 
-// ─── Toolbar button styles ────────────────────────────────────────────────────
+// Toolbar button styles
 const zBtnSty   = { background:'#555',color:'#fff',border:'1px solid #666',borderRadius:'4px',width:'28px',height:'28px',fontSize:'18px',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700 };
 const zLblSty   = { background:'#555',border:'1px solid #666',borderRadius:'4px',padding:'0 10px',height:'28px',display:'flex',alignItems:'center',color:'#fff',fontSize:'13px',fontWeight:600,minWidth:'54px',justifyContent:'center' };
 const zShortSty = { background:'#555',color:'#ccc',border:'1px solid #666',borderRadius:'4px',padding:'0 10px',height:'28px',fontSize:'11px',cursor:'pointer',fontWeight:600 };

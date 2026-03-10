@@ -12,6 +12,14 @@ from fastapi.responses import JSONResponse, StreamingResponse, Response
 from pdfrw import PdfReader, PdfWriter, PdfDict, PdfName
 from pdfrw.objects.pdfstring import PdfString
 from pydantic import BaseModel
+import os
+from services.epic_service import (
+    create_client,
+    create_contact,
+    create_opportunity,
+    create_activity,
+    upload_document
+)
 
 # ================== OCR IMPORTS ==================
 from pdf2image import convert_from_path
@@ -589,25 +597,10 @@ def stage2_ai_match(facts: dict, flags: dict, candidates: List[dict]) -> List[di
 
 def match_forms(facts: dict, flags: dict, all_forms: List[dict]) -> List[dict]:
     candidates = stage1_filter(flags, all_forms)
-
-    # fallback if no matches
     if not candidates:
-        logger.warning("Stage 1 produced 0 candidates — using full form list")
-        candidates = all_forms
+        candidates = all_forms  # fallback: let AI pick from everything
+    return stage2_ai_match(facts, flags, candidates)
 
-    recs = stage2_ai_match(facts, flags, candidates)
-
-    # guarantee at least one form
-    if not recs:
-        logger.warning("AI returned no recommendations — defaulting to ACORD 125")
-        recs = [{
-            "form_id": "ACORD_125",
-            "form_name": "ACORD 125 - Commercial Insurance Application",
-            "confidence": 0.80,
-            "reason": "Default fallback form"
-        }]
-
-    return recs
 
 # ══════════════════════════════════════════════════════════════════
 #  CROSS-FORM VALIDATION
@@ -1200,12 +1193,7 @@ async def select_form(req: FormSelectionRequest):
             raise HTTPException(404, f"PDF template not found: {form_meta['template_file']}")
 
         schema       = extract_form_schema(tpl)
-        mapped_data = map_facts_to_form(session["facts"], schema)
-
-        # fallback if mapping failed
-        if not mapped_data:
-            logger.warning("AI mapping empty — applying direct fact mapping")
-            mapped_data = {k: v for k, v in session["facts"].items() if k in schema}
+        mapped_data  = map_facts_to_form(session["facts"], schema)
         selected_ids = session.get("selected_form_ids", []) + [req.selected_form_id]
         cross_issues = cross_validate(session["facts"], session["flags"], selected_ids)
         sqs = calculate_sqs(
@@ -1286,3 +1274,143 @@ async def download_pdf(session_id: str):
             "Pragma": "no-cache",
         },
     )
+
+@app.post("/api/send-to-epic/{session_id}")
+def send_to_epic(session_id: str):
+    session = get_session(session_id)
+
+    if "current_pdf" not in session:
+        raise HTTPException(400, "No PDF available to send")
+
+    pdf_bytes      = session["current_pdf"]
+    facts          = session.get("facts", {})
+    mapped_data    = session.get("mapped_data", {})  # ← filled ACORD 126 fields
+    selected_form  = session.get("selected_form", {})
+    form_id        = selected_form.get("form_id", "UNKNOWN")
+    form_name      = selected_form.get("form_name", "ACORD Form")
+
+    # ── Data priority: mapped_data (filled form) > facts (extracted) > fallback ──
+    def get_val(*keys):
+        """Try multiple keys from mapped_data first, then facts"""
+        for k in keys:
+            v = mapped_data.get(k) or facts.get(k)
+            if v and str(v).strip() not in ("", "null", "None"):
+                return str(v).strip()
+        return None
+
+    applicant_name = get_val(
+        "NamedInsured_FullName", "applicant_name", "Producer_FullName"
+    ) or "Unknown Applicant"
+
+    email = get_val(
+        "Producer_ContactPerson_Email", "contact_email"
+    ) or "noreply@acordly.ai"
+
+    policy_number = get_val(
+        "Policy_PolicyNumberIdentifier", "policy_number"
+    ) or ""
+
+    effective_date = get_val(
+        "Policy_EffectiveDate", "effective_date"
+    ) or ""
+
+    description = (
+        f"{form_name} submitted via Acordly | "
+        f"Policy: {policy_number} | "
+        f"Effective: {effective_date} | "
+        f"Form ID: {form_id}"
+    )
+
+    logger.info(f"send_to_epic → applicant='{applicant_name}' email='{email}' form='{form_id}'")
+
+    def extract_id(resp: dict):
+        if not isinstance(resp, dict):
+            return None
+        for v in resp.values():
+            if isinstance(v, (int, str)) and v:
+                return v
+            if isinstance(v, dict):
+                result = extract_id(v)
+                if result is not None:
+                    return result
+        return None
+
+    try:
+        # 1. Create Client
+        client_resp = create_client(applicant_name)
+        logger.info(f"create_client response: {client_resp}")
+        client_id = extract_id(client_resp)
+        if not client_id:
+            raise HTTPException(500, f"client_id not found: {client_resp}")
+        logger.info(f"✓ client_id = {client_id}")
+
+        # 2. Create Contact
+        contact_resp = create_contact(client_id, email)
+        logger.info(f"create_contact response: {contact_resp}")
+
+        # 3. Create Opportunity
+        opp_resp = create_opportunity(client_id)
+        logger.info(f"create_opportunity response: {opp_resp}")
+        opp_id = extract_id(opp_resp)
+        if not opp_id:
+            raise HTTPException(500, f"opportunity_id not found: {opp_resp}")
+        logger.info(f"✓ opportunity_id = {opp_id}")
+
+        # 4. Create Activity — description mein form details
+        activity_resp = create_activity(opp_id, description)
+        logger.info(f"create_activity response: {activity_resp}")
+        activity_id = extract_id(activity_resp)
+        if not activity_id:
+            raise HTTPException(500, f"activity_id not found: {activity_resp}")
+        logger.info(f"✓ activity_id = {activity_id}")
+
+        # 5. Upload filled ACORD PDF
+        upload_resp = upload_document(activity_id, pdf_bytes)
+        logger.info(f"upload_document response: {upload_resp}")
+
+        return {
+            "success":        True,
+            "form_id":        form_id,
+            "form_name":      form_name,
+            "applicant_name": applicant_name,
+            "client_id":      client_id,
+            "opportunity_id": opp_id,
+            "activity_id":    activity_id,
+            "upload":         upload_resp,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"send_to_epic error: {ex}")
+        raise HTTPException(500, str(ex))
+from services.epic_auth import get_epic_token
+import requests as req
+
+@app.get("/test-epic/clients")
+def test_clients():
+    token = get_epic_token()
+    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/clients", 
+                headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    return r.json()
+
+@app.get("/test-epic/opportunities")
+def test_opportunities():
+    token = get_epic_token()
+    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/opportunities",
+                headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    return r.json()
+
+@app.get("/test-epic/activities")
+def test_activities():
+    token = get_epic_token()
+    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/activities",
+                headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    return r.json()
+
+@app.get("/test-epic/attachments")
+def test_attachments():
+    token = get_epic_token()
+    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/attachments",
+                headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    return r.json()
