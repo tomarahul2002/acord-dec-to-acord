@@ -43,8 +43,7 @@ FORMS_DB_DIR = os.path.join(BASE_DIR, "forms_database")
 FORMS_INDEX  = os.path.join(FORMS_DB_DIR, "forms_index.json")
 
 # ================== OCR CONFIG ==================
-# Windows paths — update these if your installation paths are different
-POPPLER_PATH = os.getenv("POPPLER_PATH", r"D:\poppler-25.12.0\Library\bin")
+POPPLER_PATH  = os.getenv("POPPLER_PATH",  r"D:\poppler-25.12.0\Library\bin")
 TESSERACT_CMD = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 
 pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
@@ -147,16 +146,12 @@ def select_primary_truth(docs: List[dict]) -> dict:
 #  OCR — SCANNED PDF TEXT EXTRACTION
 # ══════════════════════════════════════════════════════════════════
 def extract_text_from_scanned_pdf(pdf_path: str) -> str:
-    """
-    Fallback OCR extractor for scanned / image-based PDFs.
-    Uses pdf2image (Poppler) to render pages, then pytesseract to read text.
-    """
     text = ""
     try:
         images = convert_from_path(
             pdf_path,
             dpi=300,
-            poppler_path=POPPLER_PATH if os.name == "nt" else None  # Windows only
+            poppler_path=POPPLER_PATH if os.name == "nt" else None
         )
         logger.info(f"OCR: converted {len(images)} pages from {os.path.basename(pdf_path)}")
     except Exception as e:
@@ -180,11 +175,6 @@ def extract_text_from_scanned_pdf(pdf_path: str) -> str:
 #  PDF TEXT EXTRACTION  (pdfplumber first → OCR fallback)
 # ══════════════════════════════════════════════════════════════════
 def extract_text(pdf_path: str) -> str:
-    """
-    Primary extractor using pdfplumber.
-    If less than 50 chars are returned (scanned/image PDF), automatically
-    falls back to OCR via pytesseract.
-    """
     text = ""
     try:
         with pdfplumber.open(pdf_path) as pdf:
@@ -197,7 +187,6 @@ def extract_text(pdf_path: str) -> str:
     except Exception as e:
         logger.warning(f"pdfplumber failed for {os.path.basename(pdf_path)}: {e}")
 
-    # ── OCR fallback ──────────────────────────────────────────────
     if len(text) < 50:
         logger.info(f"Insufficient text ({len(text)} chars) — falling back to OCR for {os.path.basename(pdf_path)}")
         text = extract_text_from_scanned_pdf(pdf_path)
@@ -206,7 +195,7 @@ def extract_text(pdf_path: str) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  FIX #4 — FIELD VALIDATORS
+#  FIELD VALIDATORS
 # ══════════════════════════════════════════════════════════════════
 US_STATES = {
     "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA",
@@ -394,7 +383,7 @@ def merge_facts(docs: List[dict], primary: dict) -> Tuple[dict, dict]:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  FIX #3 — TIER 1: LOOSENED FOR CERTIFICATES
+#  TIER 1
 # ══════════════════════════════════════════════════════════════════
 TIER1_FIELDS = {
     "producer_name":     "Producer / Agency name",
@@ -406,7 +395,6 @@ TIER1_FIELDS = {
 TIER1_CONTACT = ("contact_name", "contact_phone", "contact_email")
 
 def check_tier1(facts: dict, flags: dict) -> Tuple[bool, List[str]]:
-    # Certificates bypass the strict gate — they don't carry all 125 fields
     if flags.get("is_certificate_doc") or flags.get("has_certificate_request"):
         logger.info("Tier 1: BYPASSED — certificate or evidence document")
         return True, []
@@ -453,7 +441,6 @@ def evaluate_stops(facts: dict, flags: dict) -> Tuple[List[str], List[str]]:
         hard.append("Umbrella detected but no underlying GL or Auto limits found")
 
     if flags.get("has_property_coverage"):
-        # ── Minimum Viable COPE (hard stop if any of the 4 are missing) ──────
         min_cope = {
             "locations":           bool(facts.get("locations")),
             "occupancy_type":      bool(facts.get("occupancy_type")),
@@ -469,7 +456,6 @@ def evaluate_stops(facts: dict, flags: dict) -> Tuple[List[str], List[str]]:
                 + ", ".join(missing_min)
             )
         else:
-            # ── Carrier-Grade COPE (soft warning, caps SQS at 85) ────────────
             carrier_cope = {
                 "year_built":             bool(facts.get("year_built")),
                 "roof_year":              bool(facts.get("roof_year")),
@@ -496,7 +482,7 @@ def evaluate_stops(facts: dict, flags: dict) -> Tuple[List[str], List[str]]:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  FIX #3 — 2-STAGE FORM MATCHING (ACORD 25 now works)
+#  2-STAGE FORM MATCHING
 # ══════════════════════════════════════════════════════════════════
 def stage1_filter(flags: dict, all_forms: List[dict]) -> List[dict]:
     active     = {k for k, v in flags.items() if v}
@@ -568,7 +554,6 @@ def stage2_ai_match(facts: dict, flags: dict, candidates: List[dict]) -> List[di
         if not isinstance(recs, list):
             recs = []
 
-        # Always guarantee ACORD_125 for non-cert-only docs
         is_cert_only = flags.get("is_certificate_doc") and not flags.get("is_commercial_policy")
         if not is_cert_only and not any(r.get("form_id") == "ACORD_125" for r in recs):
             a125 = next((f for f in candidates if f["form_id"] == "ACORD_125"), None)
@@ -598,7 +583,7 @@ def stage2_ai_match(facts: dict, flags: dict, candidates: List[dict]) -> List[di
 def match_forms(facts: dict, flags: dict, all_forms: List[dict]) -> List[dict]:
     candidates = stage1_filter(flags, all_forms)
     if not candidates:
-        candidates = all_forms  # fallback: let AI pick from everything
+        candidates = all_forms
     return stage2_ai_match(facts, flags, candidates)
 
 
@@ -640,7 +625,6 @@ def cross_validate(facts: dict, flags: dict, selected_form_ids: List[str]) -> Li
         issues.append({"type": "warning",
             "message": "GL coverage detected — consider also selecting ACORD 126"})
 
-    # GL class code checks
     if "ACORD_126" in selected_form_ids:
         gl_codes = facts.get("gl_class_codes", [])
         ops      = (facts.get("operations_description") or "").lower()
@@ -658,7 +642,6 @@ def cross_validate(facts: dict, flags: dict, selected_form_ids: List[str]) -> Li
                                "but operations description does not mention contracting — "
                                "consider adding ACORD 186"})
 
-    # Location count reconciliation
     if "ACORD_140" in selected_form_ids or "ACORD_141" in selected_form_ids:
         locs   = facts.get("locations", [])
         n_locs = len(locs) if isinstance(locs, list) else 0
@@ -680,14 +663,11 @@ def calculate_sqs(facts, flags, mapped_data, form_schema,
     issues          = []
     recommendations = []
 
-    # Certificate-only workflows score structural completeness differently
-    # Cert-mode: treat as cert if the SELECTED form is ACORD 25, regardless of commercial flag
     is_cert_only = (
         flags.get("is_certificate_doc") or
         (len(selected_form_ids) == 1 and selected_form_ids[0] == "ACORD_25")
     )
     if is_cert_only:
-        # ACORD 25 cert: structural completeness based on cert fields present
         cert_checks = [
             bool(facts.get("applicant_name") or facts.get("certificate_holder")),
             bool(facts.get("effective_date")),
@@ -724,7 +704,6 @@ def calculate_sqs(facts, flags, mapped_data, form_schema,
     breakdown["exposure_consistency"] = int(sum(exp_checks) / len(exp_checks) * 100)
 
     if flags.get("has_property_coverage"):
-        # Tier 1 — Minimum Viable COPE (hard stop → component score = 0)
         min_cope = [
             bool(facts.get("locations")),
             bool(facts.get("occupancy_type")),
@@ -738,7 +717,6 @@ def calculate_sqs(facts, flags, mapped_data, form_schema,
                 "Required: street address, occupancy type, construction type, and building/BPP value"
             )
         else:
-            # Tier 2 — Carrier-Grade COPE (soft cap at 85 if incomplete)
             carrier_cope = [
                 bool(facts.get("year_built")),
                 bool(facts.get("roof_year")),
@@ -748,7 +726,6 @@ def calculate_sqs(facts, flags, mapped_data, form_schema,
                 bool(facts.get("coinsurance_percentage")),
             ]
             carrier_score = int(sum(carrier_cope) / len(carrier_cope) * 100)
-            # Min viable = ~60 baseline; each carrier field adds up to 40 pts
             prop = int(60 + (carrier_score * 0.40))
             if carrier_score < 100:
                 missing_c = [f for f, v in zip(
@@ -806,16 +783,15 @@ def calculate_sqs(facts, flags, mapped_data, form_schema,
 
 
 # ══════════════════════════════════════════════════════════════════
-#  FIX #2 — FORM SCHEMA EXTRACTION (warns on flat PDFs)
+#  FORM SCHEMA EXTRACTION
 # ══════════════════════════════════════════════════════════════════
 def _collect_fields_pikepdf(arr, results: dict):
-    """Recursively walk AcroForm /Fields + /Kids to collect all leaf field names."""
     for item in arr:
         try:
             t    = item.get("/T", None)
             kids = item.get("/Kids", None)
             ft   = str(item.get("/FT", ""))
-            tu   = str(item.get("/TU", ""))[:80]   # tooltip = human label
+            tu   = str(item.get("/TU", ""))[:80]
             if t:
                 name = str(t)
                 results[name] = {"ft": ft, "tu": tu}
@@ -826,11 +802,6 @@ def _collect_fields_pikepdf(arr, results: dict):
 
 
 def extract_form_schema(path: str) -> dict:
-    """
-    Returns {field_name: {ft, tu}} for every named field in the PDF.
-    Uses pikepdf which correctly walks parent/child AcroForm hierarchies
-    that pdfrw misses entirely.
-    """
     if not os.path.exists(path):
         logger.error(f"Template not found: {path}")
         return {}
@@ -856,10 +827,9 @@ def extract_form_schema(path: str) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  FIX #2 — AI MAPPING (richer prompt, handles cryptic field names)
+#  AI FIELD MAPPING
 # ══════════════════════════════════════════════════════════════════
 _ACORD_FIELD_RULES = [
-    # Producer / Agency
     ("Producer_FullName",                    "producer_name"),
     ("Producer_CustomerIdentifier",          "producer_name"),
     ("Producer_ContactPerson_FullName",      "contact_name"),
@@ -870,29 +840,24 @@ _ACORD_FIELD_RULES = [
     ("Producer_MailingAddress_CityName",     "_addr_city"),
     ("Producer_MailingAddress_StateOrProv",  "_addr_state"),
     ("Producer_MailingAddress_PostalCode",   "_addr_zip"),
-    # Named Insured
     ("NamedInsured_FullName",                "applicant_name"),
     ("NamedInsured_MailingAddress_LineOne",  "_addr_line1"),
     ("NamedInsured_MailingAddress_LineTwo",  "_addr_line2"),
     ("NamedInsured_MailingAddress_CityName", "_addr_city"),
     ("NamedInsured_MailingAddress_StateOrProv", "_addr_state"),
     ("NamedInsured_MailingAddress_PostalCode",  "_addr_zip"),
-    # Policy
     ("Policy_PolicyNumberIdentifier",        "policy_number"),
     ("Policy_EffectiveDate",                 "effective_date"),
     ("Policy_ExpirationDate",                "expiration_date"),
     ("Form_CompletionDate",                  "effective_date"),
-    # Insurer
     ("Insurer_FullName",                     "prior_carrier"),
     ("Insurer_NAICCode",                     None),
-    # GL
     ("GeneralLiability_EachOccurrence",      "gl_each_occurrence"),
     ("GeneralLiability_GeneralAggregate",    "gl_aggregate"),
     ("GeneralLiability_Aggregate",           "gl_aggregate"),
     ("GeneralLiability_PersonalInjury",      "gl_limits"),
     ("GeneralAggregate",                     "gl_aggregate"),
     ("EachOccurrence",                       "gl_each_occurrence"),
-    # Property / COPE
     ("CommercialStructure_PhysicalAddress_LineOne",        "_loc_line1"),
     ("CommercialStructure_PhysicalAddress_LineTwo",        "_loc_line2"),
     ("CommercialStructure_PhysicalAddress_CityName",       "_loc_city"),
@@ -909,26 +874,21 @@ _ACORD_FIELD_RULES = [
     ("CommercialStructure_FireProtection",                 "fire_protection_class"),
     ("CommercialStructure_Occupancy",                      "occupancy_type"),
     ("CommercialStructure_NumberOfStories",                None),
-    # Cert holder
     ("CertificateHolder_FullName",                         "certificate_holder"),
     ("CertificateHolder_MailingAddress_LineOne",           "_cert_line1"),
     ("CertificateHolder_MailingAddress_CityName",          "_cert_city"),
     ("CertificateHolder_MailingAddress_StateOrProv",       "_cert_state"),
     ("CertificateHolder_MailingAddress_PostalCode",        "_cert_zip"),
-    # Auto
     ("AutoLiability_CombinedSingleLimit",                  "auto_liability_limit"),
     ("AutoLiability",                                      "auto_liability_limit"),
-    # WC
     ("WorkersCompensation_Payroll",                        "wc_payroll"),
     ("WorkersCompensation_EachAccident",                   None),
-    # Umbrella
     ("Umbrella_EachOccurrence",                            "umbrella_limit"),
     ("UmbrellaLiab_EachOccurrence",                        "umbrella_limit"),
 ]
 
 
 def _parse_address(addr: str):
-    """Split 'Line1, City, ST ZIP' into components."""
     if not addr:
         return {}
     parts  = [p.strip() for p in addr.split(",")]
@@ -947,7 +907,6 @@ def _parse_address(addr: str):
 
 
 def _resolve_special(special_key: str, facts: dict, prefix: str) -> str:
-    """Resolve _addr_*, _loc_*, _cert_* tokens to actual values."""
     if prefix == "_addr":
         raw = facts.get("mailing_address", "")
     elif prefix == "_loc":
@@ -959,16 +918,15 @@ def _resolve_special(special_key: str, facts: dict, prefix: str) -> str:
         return ""
 
     parsed = _parse_address(raw)
-    suffix = special_key.split("_")[-1]  # line1, line2, city, state, zip
+    suffix = special_key.split("_")[-1]
     return parsed.get(suffix, "") or ""
 
 
 def _deterministic_map(field_name: str, facts: dict) -> str:
-    """Return mapped value using rule table. Returns None if no rule matches."""
     for pattern, fact_key in _ACORD_FIELD_RULES:
         if pattern in field_name:
             if fact_key is None:
-                return None  # explicitly unmapped
+                return None
             if fact_key.startswith("_"):
                 prefix = "_" + fact_key.split("_")[1]
                 return _resolve_special(fact_key, facts, prefix) or None
@@ -976,7 +934,7 @@ def _deterministic_map(field_name: str, facts: dict) -> str:
             if isinstance(val, list):
                 return str(val[0]) if val else None
             return str(val) if val is not None else None
-    return "UNMATCHED"  # sentinel — send to AI
+    return "UNMATCHED"
 
 
 def map_facts_to_form(facts: dict, schema: dict) -> dict:
@@ -988,7 +946,6 @@ def map_facts_to_form(facts: dict, schema: dict) -> dict:
     mapped      = {}
     unmatched   = {}
 
-    # ── Pass 1: deterministic rules ──────────────────────────────
     for field in schema_keys:
         result = _deterministic_map(field, facts)
         if result == "UNMATCHED":
@@ -1000,7 +957,6 @@ def map_facts_to_form(facts: dict, schema: dict) -> dict:
     logger.info(f"Deterministic map: {det_filled}/{len(schema_keys)} fields filled, "
                 f"{len(unmatched)} sent to AI")
 
-    # ── Pass 2: AI for remaining fields ──────────────────────────
     if unmatched:
         BATCH = 40
         unmatched_keys  = list(unmatched.keys())
@@ -1049,7 +1005,6 @@ def map_facts_to_form(facts: dict, schema: dict) -> dict:
 #  PDF FILLING
 # ══════════════════════════════════════════════════════════════════
 def _fill_fields_pikepdf(arr, data: dict, counter: list):
-    """Recursively walk fields and write values to leaf nodes."""
     for item in arr:
         try:
             t    = item.get("/T", None)
@@ -1069,11 +1024,6 @@ def _fill_fields_pikepdf(arr, data: dict, counter: list):
 
 
 def fill_pdf(template_path: str, data: dict) -> bytes:
-    """
-    Fill PDF form fields using pikepdf.
-    Handles both flat (page-annotation) and hierarchical (AcroForm/Kids) field structures.
-    Falls back gracefully for flat/scanned PDFs.
-    """
     try:
         pdf = pikepdf.open(template_path)
 
@@ -1121,7 +1071,6 @@ async def upload_declaration(files: List[UploadFile] = File(...)):
             with open(path, "wb") as fp:
                 fp.write(await f.read())
 
-            # extract_text() now handles OCR fallback internally
             text = extract_text(path)
 
             if len(text) < 30:
@@ -1139,10 +1088,10 @@ async def upload_declaration(files: List[UploadFile] = File(...)):
         if not processed_docs:
             raise HTTPException(400, "No readable text found in uploaded files")
 
-        primary                   = select_primary_truth(processed_docs)
+        primary                    = select_primary_truth(processed_docs)
         merged_facts, merged_flags = merge_facts(processed_docs, primary)
 
-        tier1_ok, tier1_missing   = check_tier1(merged_facts, merged_flags)
+        tier1_ok, tier1_missing    = check_tier1(merged_facts, merged_flags)
         if not tier1_ok:
             return JSONResponse({
                 "success": False, "gate": "tier1_fail",
@@ -1212,11 +1161,15 @@ async def select_form(req: FormSelectionRequest):
             "mapped_data": mapped_data, "sqs": sqs,
             "cross_issues": cross_issues, "current_pdf": pdf_bytes,
         })
+
+        # ── CHANGE: mapped_data aur form_schema bhi return karo ──
         return JSONResponse({
             "success": True, "form": form_meta, "sqs": sqs,
             "cross_issues": cross_issues,
             "fields_mapped": sum(1 for v in mapped_data.values() if v is not None),
             "schema_size": len(schema),
+            "mapped_data": mapped_data,   # ← frontend Edit Modal ke liye
+            "form_schema": schema,        # ← frontend field type detection ke liye
         })
 
     except Exception as ex:
@@ -1275,6 +1228,7 @@ async def download_pdf(session_id: str):
         },
     )
 
+
 @app.post("/api/send-to-epic/{session_id}")
 def send_to_epic(session_id: str):
     session = get_session(session_id)
@@ -1282,16 +1236,14 @@ def send_to_epic(session_id: str):
     if "current_pdf" not in session:
         raise HTTPException(400, "No PDF available to send")
 
-    pdf_bytes      = session["current_pdf"]
-    facts          = session.get("facts", {})
-    mapped_data    = session.get("mapped_data", {})  # ← filled ACORD 126 fields
-    selected_form  = session.get("selected_form", {})
-    form_id        = selected_form.get("form_id", "UNKNOWN")
-    form_name      = selected_form.get("form_name", "ACORD Form")
+    pdf_bytes     = session["current_pdf"]
+    facts         = session.get("facts", {})
+    mapped_data   = session.get("mapped_data", {})
+    selected_form = session.get("selected_form", {})
+    form_id       = selected_form.get("form_id", "UNKNOWN")
+    form_name     = selected_form.get("form_name", "ACORD Form")
 
-    # ── Data priority: mapped_data (filled form) > facts (extracted) > fallback ──
     def get_val(*keys):
-        """Try multiple keys from mapped_data first, then facts"""
         for k in keys:
             v = mapped_data.get(k) or facts.get(k)
             if v and str(v).strip() not in ("", "null", "None"):
@@ -1306,13 +1258,8 @@ def send_to_epic(session_id: str):
         "Producer_ContactPerson_Email", "contact_email"
     ) or "noreply@acordly.ai"
 
-    policy_number = get_val(
-        "Policy_PolicyNumberIdentifier", "policy_number"
-    ) or ""
-
-    effective_date = get_val(
-        "Policy_EffectiveDate", "effective_date"
-    ) or ""
+    policy_number  = get_val("Policy_PolicyNumberIdentifier", "policy_number") or ""
+    effective_date = get_val("Policy_EffectiveDate", "effective_date") or ""
 
     description = (
         f"{form_name} submitted via Acordly | "
@@ -1336,7 +1283,6 @@ def send_to_epic(session_id: str):
         return None
 
     try:
-        # 1. Create Client
         client_resp = create_client(applicant_name)
         logger.info(f"create_client response: {client_resp}")
         client_id = extract_id(client_resp)
@@ -1344,11 +1290,9 @@ def send_to_epic(session_id: str):
             raise HTTPException(500, f"client_id not found: {client_resp}")
         logger.info(f"✓ client_id = {client_id}")
 
-        # 2. Create Contact
         contact_resp = create_contact(client_id, email)
         logger.info(f"create_contact response: {contact_resp}")
 
-        # 3. Create Opportunity
         opp_resp = create_opportunity(client_id)
         logger.info(f"create_opportunity response: {opp_resp}")
         opp_id = extract_id(opp_resp)
@@ -1356,7 +1300,6 @@ def send_to_epic(session_id: str):
             raise HTTPException(500, f"opportunity_id not found: {opp_resp}")
         logger.info(f"✓ opportunity_id = {opp_id}")
 
-        # 4. Create Activity — description mein form details
         activity_resp = create_activity(opp_id, description)
         logger.info(f"create_activity response: {activity_resp}")
         activity_id = extract_id(activity_resp)
@@ -1364,7 +1307,6 @@ def send_to_epic(session_id: str):
             raise HTTPException(500, f"activity_id not found: {activity_resp}")
         logger.info(f"✓ activity_id = {activity_id}")
 
-        # 5. Upload filled ACORD PDF
         upload_resp = upload_document(activity_id, pdf_bytes)
         logger.info(f"upload_document response: {upload_resp}")
 
@@ -1384,13 +1326,15 @@ def send_to_epic(session_id: str):
     except Exception as ex:
         logger.error(f"send_to_epic error: {ex}")
         raise HTTPException(500, str(ex))
+
+
 from services.epic_auth import get_epic_token
 import requests as req
 
 @app.get("/test-epic/clients")
 def test_clients():
     token = get_epic_token()
-    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/clients", 
+    r = req.get("https://api.mock.myappliedproducts.com/sdk/v1/clients",
                 headers={"Authorization": f"Bearer {token}"}, timeout=20)
     return r.json()
 

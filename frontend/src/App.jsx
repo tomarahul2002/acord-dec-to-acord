@@ -42,19 +42,17 @@ async function buildEditablePdf(originalPdfBytes, fieldValues) {
     } catch {}
   });
 
-  // NeedAppearances = true so values show up in iframe
-  if (pdfDoc.catalog.get(pdfDoc.context.obj('AcroForm'))) {
-    try {
-      const acroForm = pdfDoc.getForm().acroForm;
+  try {
+    const acroForm = pdfDoc.getForm().acroForm;
+    if (acroForm) {
       acroForm.set(pdfDoc.context.obj('NeedAppearances'), pdfDoc.context.obj(true));
-    } catch {}
-  }
+    }
+  } catch {}
 
-  // DO NOT flatten — keeps form editable in browser
   return await pdfDoc.save();
 }
 
-// For final download — flatten to lock in all values including iframe edits
+// For final download — flatten to lock in all values
 async function buildFlattenedPdf(originalPdfBytes, fieldValues) {
   const { PDFDocument } = await getPdfLib();
   const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
@@ -83,7 +81,7 @@ async function buildFlattenedPdf(originalPdfBytes, fieldValues) {
   return await pdfDoc.save();
 }
 
-// Read all AcroForm fields + their current values from PDF bytes
+// Read all AcroForm fields + their current values from PDF bytes (fallback)
 async function extractFieldsFromPdf(pdfBytes) {
   try {
     const { PDFDocument } = await getPdfLib();
@@ -94,7 +92,7 @@ async function extractFieldsFromPdf(pdfBytes) {
       const type = field.constructor.name;
       let value = '';
       try {
-        if (type === 'PDFTextField')   value = field.getText() || '';
+        if (type === 'PDFTextField')       value = field.getText() || '';
         else if (type === 'PDFCheckBox')   value = field.isChecked() ? 'Yes' : '';
         else if (type === 'PDFDropdown')   value = field.getSelected()?.[0] || '';
         else if (type === 'PDFRadioGroup') value = field.getSelected() || '';
@@ -216,34 +214,37 @@ function AcordModal({ onClose }) {
   const API_BASE = 'http://localhost:8000';
   const dropRef  = useRef(null);
 
-  const [files, setFiles]                 = useState([]);
-  const [dragging, setDragging]           = useState(false);
-  const [sessionId, setSessionId]         = useState(null);
-  const [loading, setLoading]             = useState(false);
+  const [files, setFiles]                     = useState([]);
+  const [dragging, setDragging]               = useState(false);
+  const [sessionId, setSessionId]             = useState(null);
+  const [loading, setLoading]                 = useState(false);
   const [processingStage, setProcessingStage] = useState('');
-  const [step, setStep]                   = useState('upload');
-  const [error, setError]                 = useState(null);
+  const [step, setStep]                       = useState('upload');
+  const [error, setError]                     = useState(null);
 
-  const [docSummary, setDocSummary]       = useState([]);
-  const [flags, setFlags]                 = useState({});
-  const [hardStops, setHardStops]         = useState([]);
-  const [softStops, setSoftStops]         = useState([]);
-  const [tier2Score, setTier2Score]       = useState(null);
-  const [tier2Missing, setTier2Missing]   = useState([]);
+  const [docSummary, setDocSummary]           = useState([]);
+  const [flags, setFlags]                     = useState({});
+  const [hardStops, setHardStops]             = useState([]);
+  const [softStops, setSoftStops]             = useState([]);
+  const [tier2Score, setTier2Score]           = useState(null);
+  const [tier2Missing, setTier2Missing]       = useState([]);
   const [recommendations, setRecommendations] = useState([]);
-  const [selectedForm, setSelectedForm]   = useState(null);
-  const [sqs, setSqs]                     = useState(null);
-  const [crossIssues, setCrossIssues]     = useState([]);
+  const [selectedForm, setSelectedForm]       = useState(null);
+  const [sqs, setSqs]                         = useState(null);
+  const [crossIssues, setCrossIssues]         = useState([]);
 
   // PDF state
   const [originalPdfBytes, setOriginalPdfBytes] = useState(null);
   const [pdfFields, setPdfFields]               = useState([]);
-  // fieldValues = single source of truth for ALL edits (sidebar + PDF)
+  // fieldValues = single source of truth for ALL edits
   const [fieldValues, setFieldValues]           = useState({});
   const [previewUrl, setPreviewUrl]             = useState(null);
   const [previewLoading, setPreviewLoading]     = useState(false);
   const [downloading, setDownloading]           = useState(false);
   const [zoom, setZoom]                         = useState(100);
+  const [editModalOpen, setEditModalOpen]       = useState(false);
+  // tempFieldValues — holds edits inside Edit Modal before Save
+  const [tempFieldValues, setTempFieldValues]   = useState({});
 
   // Debounce ref
   const rebuildTimer = useRef(null);
@@ -262,7 +263,7 @@ function AcordModal({ onClose }) {
     umbrella_limit_adequacy: 10, narrative_quality: 10,
   };
 
-  // Drag & drop
+  // ─── Drag & drop ─────────────────────────────────────────────────────────────
   useEffect(() => {
     const el = dropRef.current;
     if (!el) return;
@@ -283,13 +284,10 @@ function AcordModal({ onClose }) {
     };
   }, []);
 
-  // Rebuild preview 500ms after fieldValues change
-  useEffect(() => {
-    if (!originalPdfBytes || step !== 'editor') return;
-    clearTimeout(rebuildTimer.current);
-    rebuildTimer.current = setTimeout(() => rebuildPreview(fieldValues), 500);
-    return () => clearTimeout(rebuildTimer.current);
-  }, [fieldValues, originalPdfBytes]);
+  // ─── Auto-rebuild preview whenever fieldValues change (debounced 500ms) ──────
+  // NOTE: useEffect yahan nahi hai — rebuildPreview sirf explicit calls se trigger hoga
+  // (handleSelectForm aur EditFieldsModal ke onSave se). Ye isliye kyunki
+  // har keystroke pe backend call expensive hai.
 
   const gradeColor = g => ({ A:'#10b981',B:'#14b8a6',C:'#f59e0b',D:'#ef4444',F:'#dc2626' }[g]||'#6b7280');
   const barColor   = v => v >= 80 ? '#10b981' : v >= 60 ? '#f59e0b' : '#ef4444';
@@ -304,23 +302,51 @@ function AcordModal({ onClose }) {
     setZoom(100);
   };
 
-  // Build EDITABLE (non-flattened) preview blob
+  // ─── rebuildPreview: backend se filled PDF lo, flatten karke iframe mein dikhao ─
+  // Yeh BACKEND pikepdf se fill karta hai — pdf-lib se zyada reliable hai ACORD forms ke liye
   async function rebuildPreview(values) {
-    if (!originalPdfBytes) return;
+    if (!sessionId) return;
     setPreviewLoading(true);
     try {
-      const filled = await buildEditablePdf(originalPdfBytes, values);
-      const blob   = new Blob([filled], { type: 'application/pdf' });
-      const url    = URL.createObjectURL(blob);
+      // Step 1: Backend ko updated field values bhejo
+      const safeValues = {};
+      Object.keys(values).forEach(k => {
+        const v = values[k];
+        safeValues[k] = (v === null || v === undefined) ? '' : String(v);
+      });
+
+      await fetch(`${API_BASE}/api/update-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId, field_updates: safeValues }),
+      });
+
+      // Step 2: Backend se fresh filled PDF lo
+      const pdfRes   = await fetch(`${API_BASE}/api/get-pdf/${sessionId}?t=${Date.now()}`);
+      const pdfBytes = await pdfRes.arrayBuffer();
+
+      // Step 3: pdf-lib se flatten karo taaki iframe mein values visible ho
+      const { PDFDocument } = await getPdfLib();
+      const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      try { pdfDoc.getForm().flatten(); } catch {}
+      const flatBytes = await pdfDoc.save();
+
+      // Step 4: Iframe update karo
+      const blob = new Blob([flatBytes], { type: 'application/pdf' });
+      const url  = URL.createObjectURL(blob);
       setPreviewUrl(prev => { if (prev) URL.revokeObjectURL(prev); return url; });
+
+      // Step 5: originalPdfBytes bhi update karo taaki download correct ho
+      setOriginalPdfBytes(pdfBytes);
+
     } catch (e) {
-      console.error('rebuildPreview:', e);
+      console.error('rebuildPreview error:', e);
     } finally {
       setPreviewLoading(false);
     }
   }
 
-  // ── Upload ────────────────────────────────────────────────────────────────────
+  // ─── Upload ───────────────────────────────────────────────────────────────────
   const handleUpload = async () => {
     if (!files.length) { setError('Select at least one PDF'); return; }
     setLoading(true); setError(null);
@@ -348,7 +374,9 @@ function AcordModal({ onClose }) {
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ── Select Form ───────────────────────────────────────────────────────────────
+  // ─── Select Form ──────────────────────────────────────────────────────────────
+  // Backend se mapped_data + form_schema use karta hai pdfFields banane ke liye.
+  // Agar backend mein data nahi mila to PDF bytes se fallback extraction karta hai.
   const handleSelectForm = async (formId) => {
     setLoading(true); setError(null);
     setProcessingStage('Mapping data to form fields...');
@@ -366,35 +394,64 @@ function AcordModal({ onClose }) {
       const pdfBytes = await pdfRes.arrayBuffer();
       setOriginalPdfBytes(pdfBytes);
 
-      // Read AI-filled field values from the PDF
-      const fields = await extractFieldsFromPdf(pdfBytes);
-      setPdfFields(fields);
+      const backendMapped = data.mapped_data || {};
+      const backendSchema = data.form_schema || {};
 
-      const initVals = {};
-      fields.forEach(f => { initVals[f.name] = f.value; });
+      let initVals = {};
+
+      if (Object.keys(backendMapped).length > 0) {
+        // ── Backend mapped_data available — use karo ──────────────────────────
+        // null / "null" / "None" values ko empty string mein convert karo
+        Object.keys(backendMapped).forEach(k => {
+          const v = backendMapped[k];
+          initVals[k] = (v === null || v === undefined || v === 'null' || v === 'None')
+            ? '' : String(v);
+        });
+
+        // pdfFields backend schema se banao (field type detection ke liye)
+        const fields = Object.keys(backendSchema).map(key => {
+          const ft = backendSchema[key]?.ft || '';
+          let type = 'PDFTextField';
+          if (ft === '/Btn') type = 'PDFCheckBox';
+          else if (ft === '/Ch') type = 'PDFDropdown';
+          return { name: key, type, value: initVals[key] || '' };
+        });
+        setPdfFields(fields);
+
+      } else {
+        // ── Fallback: PDF bytes se directly extract karo ──────────────────────
+        const fields = await extractFieldsFromPdf(pdfBytes);
+        setPdfFields(fields);
+        fields.forEach(f => { initVals[f.name] = f.value; });
+      }
+
       setFieldValues(initVals);
-
-      // Show editable preview (NO flatten)
       await rebuildPreview(initVals);
       setStep('editor');
     } catch (e) { setError('Form selection failed: '+e.message); }
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ── Download — flatten with latest fieldValues ────────────────────────────────
-  // KEY POINT: User edits sidebar fields → fieldValues updates → download uses fieldValues
-  // iframe also shows editable PDF so user can visually verify before downloading
+  // ─── Download — backend se latest filled PDF lo aur flatten karke download karo ─
   const handleDownload = async () => {
-    if (!originalPdfBytes) return;
+    if (!sessionId) return;
     setDownloading(true);
     try {
-      // Use buildFlattenedPdf so downloaded file is a clean, locked PDF
-      const filled = await buildFlattenedPdf(originalPdfBytes, fieldValues);
-      const blob   = new Blob([filled], { type:'application/pdf' });
-      const url    = URL.createObjectURL(blob);
-      const a      = document.createElement('a');
-      a.href       = url;
-      a.download   = (selectedForm?.form_id || 'ACORD') + '_FILLED.pdf';
+      // Backend se freshest filled PDF lo
+      const pdfRes   = await fetch(`${API_BASE}/api/get-pdf/${sessionId}?t=${Date.now()}`);
+      const pdfBytes = await pdfRes.arrayBuffer();
+
+      // pdf-lib se flatten karo — values permanently lock ho jayein
+      const { PDFDocument } = await getPdfLib();
+      const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      try { pdfDoc.getForm().flatten(); } catch {}
+      const flatBytes = await pdfDoc.save();
+
+      const blob = new Blob([flatBytes], { type:'application/pdf' });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = (selectedForm?.form_id || 'ACORD') + '_FILLED.pdf';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -407,34 +464,23 @@ function AcordModal({ onClose }) {
     }
   };
 
+  // ─── Send to Epic ─────────────────────────────────────────────────────────────
   const sendToEpic = async () => {
-
-  try {
-
-    const res = await fetch(
-      `${API_BASE}/api/send-to-epic/${sessionId}`,
-      {
-        method: "POST"
+    try {
+      const res  = await fetch(`${API_BASE}/api/send-to-epic/${sessionId}`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        alert('Data successfully sent to Epic!');
+      } else {
+        alert('Epic integration failed');
       }
-    );
-
-    const data = await res.json();
-
-    if(data.success){
-      alert("Data successfully sent to Epic!");
-    }else{
-      alert("Epic integration failed");
+    } catch (err) {
+      console.error(err);
+      alert('Error sending to Epic');
     }
+  };
 
-  } catch(err){
-
-    console.error(err);
-    alert("Error sending to Epic");
-
-  }
-
-};
-  // ── Sidebar field change → updates fieldValues → triggers preview rebuild ──────
+  // ─── Sidebar field change → updates fieldValues → triggers preview rebuild ────
   const handleFieldChange = (name, value) => {
     setFieldValues(prev => ({ ...prev, [name]: value }));
   };
@@ -675,79 +721,6 @@ function AcordModal({ onClose }) {
                   </div>
                 )}
 
-                {/* ══ EDITABLE FIELDS PANEL ══ */}
-                {visibleFields.length > 0 && (
-                  <div style={{background:'#fff',border:'1px solid #e5e7eb',borderRadius:'10px',overflow:'hidden'}}>
-                    <div style={{
-                      background:'#1e3a8a',color:'#fff',padding:'10px 14px',
-                      fontSize:'12px',fontWeight:700,letterSpacing:'0.5px',
-                      display:'flex',alignItems:'center',gap:'6px',
-                    }}>
-                      ✏️ EDIT FORM FIELDS
-                      <span style={{marginLeft:'auto',background:'rgba(255,255,255,0.2)',borderRadius:'10px',padding:'1px 8px',fontSize:'11px'}}>
-                        {filledCount} / {visibleFields.length}
-                      </span>
-                    </div>
-
-                    {/* Helper note */}
-                    <div style={{
-                      background:'#eff6ff',borderBottom:'1px solid #dbeafe',
-                      padding:'7px 12px',fontSize:'11px',color:'#1e40af',
-                      display:'flex',alignItems:'center',gap:'6px',
-                    }}>
-                      ℹ️ Edit fields here → preview auto-updates → Download saves everything
-                    </div>
-
-                    <div style={{maxHeight:'380px',overflowY:'auto',padding:'10px'}}>
-                      {visibleFields.map(field => (
-                        <div key={field.name} style={{marginBottom:'10px'}}>
-                          <label style={{
-                            display:'block',fontSize:'10px',fontWeight:700,
-                            color:'#6b7280',marginBottom:'3px',textTransform:'uppercase',
-                            letterSpacing:'0.4px',overflow:'hidden',
-                            textOverflow:'ellipsis',whiteSpace:'nowrap',
-                          }} title={field.name}>
-                            {field.name.replace(/([A-Z])/g,' $1').replace(/_/g,' ').trim()}
-                          </label>
-
-                          {field.type === 'PDFCheckBox' ? (
-                            <label style={{display:'flex',alignItems:'center',gap:'8px',cursor:'pointer',padding:'4px 0'}}>
-                              <input
-                                type="checkbox"
-                                checked={fieldValues[field.name]==='Yes'||fieldValues[field.name]===true}
-                                onChange={e => handleFieldChange(field.name, e.target.checked?'Yes':'')}
-                                style={{width:'15px',height:'15px',cursor:'pointer',accentColor:'#1e3a8a'}}
-                              />
-                              <span style={{fontSize:'12px',color:'#374151'}}>
-                                {fieldValues[field.name]==='Yes' ? '✓ Checked' : 'Unchecked'}
-                              </span>
-                            </label>
-                          ) : (
-                            <input
-                              type="text"
-                              value={fieldValues[field.name]||''}
-                              onChange={e => handleFieldChange(field.name, e.target.value)}
-                              placeholder="—"
-                              style={{
-                                width:'100%',padding:'6px 8px',
-                                border:`1px solid ${fieldValues[field.name]?'#86efac':'#d1d5db'}`,
-                                borderRadius:'5px',fontSize:'12px',color:'#111827',
-                                background:fieldValues[field.name]?'#f0fdf4':'#fafafa',
-                                outline:'none',boxSizing:'border-box',transition:'all 0.15s',
-                              }}
-                              onFocus={e=>{e.target.style.borderColor='#1e3a8a';e.target.style.background='#fff';}}
-                              onBlur={e=>{
-                                e.target.style.borderColor=fieldValues[field.name]?'#86efac':'#d1d5db';
-                                e.target.style.background=fieldValues[field.name]?'#f0fdf4':'#fafafa';
-                              }}
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
                 <div className="form-info">
                   <h3 className="info-title">{selectedForm?.form_name}</h3>
                   <p className="info-description">{selectedForm?.description}</p>
@@ -799,6 +772,17 @@ function AcordModal({ onClose }) {
                       style={{background:'transparent',color:'#bbb',border:'1px solid #555',borderRadius:'4px',padding:'0 10px',height:'32px',fontSize:'13px',cursor:'pointer'}}
                     >↗ Open</button>
 
+                    {/* ── EDIT PDF BUTTON ── */}
+                    <button
+                      onClick={() => { setTempFieldValues({...fieldValues}); setEditModalOpen(true); }}
+                      style={{
+                        background:'#059669',color:'#fff',border:'none',borderRadius:'6px',
+                        padding:'0 18px',height:'34px',fontSize:'13px',fontWeight:700,
+                        cursor:'pointer',display:'flex',alignItems:'center',gap:'6px',
+                        boxShadow:'0 2px 6px rgba(5,150,105,0.35)',
+                      }}
+                    >✏️ Edit PDF</button>
+
                     <button
                       onClick={handleDownload}
                       disabled={downloading||!originalPdfBytes}
@@ -813,26 +797,16 @@ function AcordModal({ onClose }) {
                     >
                       {downloading?'⏳ Saving...':'⬇ Download PDF'}
                     </button>
+
                     <button
-  onClick={sendToEpic}
-  style={{
-    background:'#2563eb',
-    color:'#fff',
-    border:'none',
-    borderRadius:'6px',
-    padding:'0 18px',
-    height:'34px',
-    fontSize:'13px',
-    fontWeight:700,
-    cursor:'pointer',
-    display:'flex',
-    alignItems:'center',
-    gap:'6px',
-    boxShadow:'0 2px 6px rgba(37,99,235,0.35)'
-  }}
->
-  🚀 Send to Epic
-</button>
+                      onClick={sendToEpic}
+                      style={{
+                        background:'#2563eb',color:'#fff',border:'none',borderRadius:'6px',
+                        padding:'0 18px',height:'34px',fontSize:'13px',fontWeight:700,
+                        cursor:'pointer',display:'flex',alignItems:'center',gap:'6px',
+                        boxShadow:'0 2px 6px rgba(37,99,235,0.35)',
+                      }}
+                    >🚀 Send to Epic</button>
                   </div>
                 </div>
 
@@ -847,14 +821,9 @@ function AcordModal({ onClose }) {
                       background:'#fff',boxShadow:'0 4px 24px rgba(0,0,0,0.45)',
                       borderRadius:'2px',overflow:'hidden',transition:'width 0.2s ease',
                     }}>
-                      {/*
-                        NO #toolbar=0 — let the browser show its toolbar so
-                        the user can click on fields and type directly in the PDF.
-                        We remove navpanes to keep it clean.
-                      */}
                       <iframe
                         key={previewUrl}
-                        src={`${previewUrl}#navpanes=0&scrollbar=1&view=FitH`}
+                        src={`${previewUrl}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`}
                         title="PDF Preview"
                         style={{width:'100%',height:'75vh',border:'none',display:'block'}}
                       />
@@ -875,6 +844,10 @@ function AcordModal({ onClose }) {
                   <span style={{color:'#888',fontSize:'11px'}}>{selectedForm?.form_id}</span>
                   {sqs && <span style={{color:gradeColor(sqs.grade),fontSize:'11px',fontWeight:600}}>SQS: {sqs.sqs_score}/100 ({sqs.grade})</span>}
                   <span style={{color:'#6dbf7a',fontSize:'11px'}}>✓ {filledCount} fields filled</span>
+                  {previewLoading
+                    ? <span style={{color:'#f59e0b',fontSize:'11px'}}>⟳ Rebuilding preview...</span>
+                    : <span style={{color:'#6dbf7a',fontSize:'11px'}}>✓ Preview synced</span>
+                  }
                   <span style={{color:'#888',fontSize:'11px',marginLeft:'auto'}}>Zoom: {zoom}%</span>
                 </div>
               </div>
@@ -896,11 +869,147 @@ function AcordModal({ onClose }) {
 
         </div>
       </div>
+
+      {/* ── EDIT FIELDS MODAL ── */}
+      {editModalOpen && (
+        <EditFieldsModal
+          visibleFields={visibleFields}
+          tempFieldValues={tempFieldValues}
+          setTempFieldValues={setTempFieldValues}
+          filledCount={filledCount}
+          onSave={(saved) => {
+            setFieldValues(saved);
+            setEditModalOpen(false);
+            // Save hone ke baad backend ko update karo aur preview refresh karo
+            rebuildPreview(saved);
+          }}
+          onClose={() => setEditModalOpen(false)}
+        />
+      )}
     </div>
   );
 }
 
-// Toolbar button styles
+// ─── Edit Fields Modal ────────────────────────────────────────────────────────
+// Alag component — tempFieldValues mein changes hold karta hai.
+// "Save Changes" click pe parent ka fieldValues update hota hai,
+// jo automatically preview rebuild trigger karta hai.
+function EditFieldsModal({ visibleFields, tempFieldValues, setTempFieldValues, filledCount, onSave, onClose }) {
+  const handleChange = (name, value) => {
+    setTempFieldValues(prev => ({ ...prev, [name]: value }));
+  };
+
+  const filledInModal = Object.values(tempFieldValues).filter(v => v && v !== '').length;
+
+  return (
+    <div style={{
+      position:'fixed',top:0,left:0,right:0,bottom:0,
+      background:'rgba(0,0,0,0.65)',zIndex:9999,
+      display:'flex',alignItems:'center',justifyContent:'center',
+    }} onClick={onClose}>
+      <div style={{
+        background:'#fff',borderRadius:'14px',width:'560px',maxWidth:'95vw',
+        maxHeight:'85vh',display:'flex',flexDirection:'column',
+        boxShadow:'0 20px 60px rgba(0,0,0,0.4)',overflow:'hidden',
+      }} onClick={e => e.stopPropagation()}>
+
+        {/* Header */}
+        <div style={{
+          background:'#1e3a8a',color:'#fff',padding:'16px 20px',
+          display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0,
+        }}>
+          <div>
+            <div style={{fontSize:'16px',fontWeight:700}}>✏️ Edit Form Fields</div>
+            <div style={{fontSize:'12px',opacity:0.8,marginTop:'2px'}}>
+              {filledInModal} / {visibleFields.length} fields filled
+            </div>
+          </div>
+          <button onClick={onClose} style={{
+            background:'rgba(255,255,255,0.15)',border:'none',color:'#fff',
+            borderRadius:'6px',width:'32px',height:'32px',fontSize:'18px',
+            cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',
+          }}>✕</button>
+        </div>
+
+        {/* Info bar */}
+        <div style={{
+          background:'#eff6ff',borderBottom:'1px solid #dbeafe',
+          padding:'8px 16px',fontSize:'12px',color:'#1e40af',flexShrink:0,
+        }}>
+          ℹ️ Edit fields below, then click <strong>Save Changes</strong> to update the PDF preview.
+        </div>
+
+        {/* Fields */}
+        <div style={{overflowY:'auto',padding:'16px',flex:1}}>
+          {visibleFields.map(field => (
+            <div key={field.name} style={{marginBottom:'14px'}}>
+              <label style={{
+                display:'block',fontSize:'11px',fontWeight:700,color:'#6b7280',
+                marginBottom:'4px',textTransform:'uppercase',letterSpacing:'0.4px',
+              }} title={field.name}>
+                {field.name.replace(/([A-Z])/g,' $1').replace(/_/g,' ').trim()}
+              </label>
+
+              {field.type === 'PDFCheckBox' ? (
+                <label style={{display:'flex',alignItems:'center',gap:'8px',cursor:'pointer',padding:'4px 0'}}>
+                  <input
+                    type="checkbox"
+                    checked={tempFieldValues[field.name]==='Yes'||tempFieldValues[field.name]===true}
+                    onChange={e => handleChange(field.name, e.target.checked?'Yes':'')}
+                    style={{width:'16px',height:'16px',cursor:'pointer',accentColor:'#1e3a8a'}}
+                  />
+                  <span style={{fontSize:'13px',color:'#374151'}}>
+                    {tempFieldValues[field.name]==='Yes' ? '✓ Checked' : 'Unchecked'}
+                  </span>
+                </label>
+              ) : (
+                <input
+                  type="text"
+                  value={tempFieldValues[field.name]||''}
+                  onChange={e => handleChange(field.name, e.target.value)}
+                  placeholder="—"
+                  style={{
+                    width:'100%',padding:'8px 10px',
+                    border:`1.5px solid ${tempFieldValues[field.name]?'#86efac':'#d1d5db'}`,
+                    borderRadius:'6px',fontSize:'13px',color:'#111827',
+                    background:tempFieldValues[field.name]?'#f0fdf4':'#fafafa',
+                    outline:'none',boxSizing:'border-box',transition:'all 0.15s',
+                  }}
+                  onFocus={e=>{e.target.style.borderColor='#1e3a8a';e.target.style.background='#fff';}}
+                  onBlur={e=>{
+                    e.target.style.borderColor=tempFieldValues[field.name]?'#86efac':'#d1d5db';
+                    e.target.style.background=tempFieldValues[field.name]?'#f0fdf4':'#fafafa';
+                  }}
+                />
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Footer */}
+        <div style={{
+          padding:'14px 20px',borderTop:'1px solid #e5e7eb',
+          display:'flex',gap:'10px',justifyContent:'flex-end',flexShrink:0,
+          background:'#f9fafb',
+        }}>
+          <button onClick={onClose} style={{
+            background:'#fff',color:'#374151',border:'1.5px solid #d1d5db',
+            borderRadius:'8px',padding:'0 20px',height:'38px',fontSize:'14px',
+            cursor:'pointer',fontWeight:600,
+          }}>Cancel</button>
+          <button onClick={() => onSave(tempFieldValues)} style={{
+            background:'#1e3a8a',color:'#fff',border:'none',
+            borderRadius:'8px',padding:'0 28px',height:'38px',fontSize:'14px',
+            cursor:'pointer',fontWeight:700,
+            boxShadow:'0 2px 8px rgba(30,58,138,0.35)',
+          }}>💾 Save Changes</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Toolbar button styles ────────────────────────────────────────────────────
 const zBtnSty   = { background:'#555',color:'#fff',border:'1px solid #666',borderRadius:'4px',width:'28px',height:'28px',fontSize:'18px',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700 };
 const zLblSty   = { background:'#555',border:'1px solid #666',borderRadius:'4px',padding:'0 10px',height:'28px',display:'flex',alignItems:'center',color:'#fff',fontSize:'13px',fontWeight:600,minWidth:'54px',justifyContent:'center' };
 const zShortSty = { background:'#555',color:'#ccc',border:'1px solid #666',borderRadius:'4px',padding:'0 10px',height:'28px',fontSize:'11px',cursor:'pointer',fontWeight:600 };
