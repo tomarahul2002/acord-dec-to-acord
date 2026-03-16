@@ -1236,39 +1236,74 @@ def send_to_epic(session_id: str):
     if "current_pdf" not in session:
         raise HTTPException(400, "No PDF available to send")
 
-    pdf_bytes     = session["current_pdf"]
-    facts         = session.get("facts", {})
-    mapped_data   = session.get("mapped_data", {})
+    # ══════════════════════════════════════════════════════════════
+    #  ALWAYS use session["current_pdf"] and session["mapped_data"]
+    #  /api/update-pdf updates both every time user saves edits.
+    #  So these always reflect the latest user-edited state.
+    # ══════════════════════════════════════════════════════════════
+    pdf_bytes     = session["current_pdf"]          # latest edited PDF
+    facts         = session.get("facts", {})        # original extracted facts (fallback only)
+    mapped_data   = session.get("mapped_data", {})  # latest edited field values
     selected_form = session.get("selected_form", {})
     form_id       = selected_form.get("form_id", "UNKNOWN")
     form_name     = selected_form.get("form_name", "ACORD Form")
 
-    def get_val(*keys):
+    logger.info(f"send_to_epic — mapped_data has {len(mapped_data)} fields (latest edited)")
+
+    def _valid(v) -> bool:
+        return bool(v) and str(v).strip() not in ("", "null", "None", "none")
+
+    def get_val(*keys) -> Optional[str]:
+        """
+        Priority order:
+        1. Exact key in mapped_data  (user-edited ACORD field values)
+        2. Exact key in facts        (original AI extraction fallback)
+        3. Substring match in mapped_data (catches variant field names)
+        """
         for k in keys:
-            v = mapped_data.get(k) or facts.get(k)
-            if v and str(v).strip() not in ("", "null", "None"):
+            v = mapped_data.get(k)
+            if _valid(v):
                 return str(v).strip()
+        for k in keys:
+            v = facts.get(k)
+            if _valid(v):
+                return str(v).strip()
+        for k in keys:
+            for field_key, field_val in mapped_data.items():
+                if k.lower() in field_key.lower() and _valid(field_val):
+                    return str(field_val).strip()
         return None
 
-    applicant_name = get_val(
-        "NamedInsured_FullName", "applicant_name", "Producer_FullName"
-    ) or "Unknown Applicant"
-
-    email = get_val(
-        "Producer_ContactPerson_Email", "contact_email"
-    ) or "noreply@acordly.ai"
-
-    policy_number  = get_val("Policy_PolicyNumberIdentifier", "policy_number") or ""
-    effective_date = get_val("Policy_EffectiveDate", "effective_date") or ""
+    # ── All values pulled from latest mapped_data (reflects user edits) ──────
+    applicant_name = (
+        get_val("NamedInsured_FullName", "applicant_name", "Producer_FullName", "FullName")
+        or "Unknown Applicant"
+    )
+    email = (
+        get_val("Producer_ContactPerson_Email", "contact_email", "Email")
+        or "noreply@acordly.ai"
+    )
+    policy_number  = get_val("Policy_PolicyNumberIdentifier", "policy_number", "PolicyNumber") or ""
+    effective_date = get_val("Policy_EffectiveDate", "effective_date", "EffectiveDate") or ""
+    expiry_date    = get_val("Policy_ExpirationDate", "expiration_date", "ExpirationDate") or ""
+    gl_aggregate   = get_val("GeneralLiability_GeneralAggregate", "gl_aggregate") or ""
+    gl_occurrence  = get_val("GeneralLiability_EachOccurrence", "gl_each_occurrence") or ""
 
     description = (
         f"{form_name} submitted via Acordly | "
+        f"Applicant: {applicant_name} | "
         f"Policy: {policy_number} | "
         f"Effective: {effective_date} | "
+        f"Expiry: {expiry_date} | "
+        f"GL Aggregate: {gl_aggregate} | "
+        f"GL Each Occurrence: {gl_occurrence} | "
         f"Form ID: {form_id}"
     )
 
-    logger.info(f"send_to_epic → applicant='{applicant_name}' email='{email}' form='{form_id}'")
+    logger.info(
+        f"send_to_epic → applicant='{applicant_name}' email='{email}' "
+        f"policy='{policy_number}' effective='{effective_date}' form='{form_id}'"
+    )
 
     def extract_id(resp: dict):
         if not isinstance(resp, dict):
@@ -1307,6 +1342,7 @@ def send_to_epic(session_id: str):
             raise HTTPException(500, f"activity_id not found: {activity_resp}")
         logger.info(f"✓ activity_id = {activity_id}")
 
+        # Upload latest edited PDF bytes
         upload_resp = upload_document(activity_id, pdf_bytes)
         logger.info(f"upload_document response: {upload_resp}")
 
@@ -1315,6 +1351,9 @@ def send_to_epic(session_id: str):
             "form_id":        form_id,
             "form_name":      form_name,
             "applicant_name": applicant_name,
+            "email":          email,
+            "policy_number":  policy_number,
+            "effective_date": effective_date,
             "client_id":      client_id,
             "opportunity_id": opp_id,
             "activity_id":    activity_id,
