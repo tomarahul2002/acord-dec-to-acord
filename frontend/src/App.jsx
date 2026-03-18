@@ -2105,7 +2105,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         inp.disabled    = !editMode;
         inp.style.cssText = `
           width:100%; height:100%; box-sizing:border-box;
-          background: transparent;
+          background: white;
           border: none;
           outline: none;
           border-radius: 2px;
@@ -2113,6 +2113,8 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
           color:${editMode ? '#111' : '#333'};
           padding:2px 4px;
           cursor:${editMode ? 'text' : 'default'};
+          position:relative;
+          z-index:10;
         `;
         
         // Add tooltip for guidance
