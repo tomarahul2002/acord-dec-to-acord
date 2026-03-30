@@ -4348,4 +4348,3 @@ async def get_validation_rules(form_id: str, user: dict = Depends(get_current_us
     rules = form_rules.get(form_id, {})
     
     return JSONResponse(rules)
-

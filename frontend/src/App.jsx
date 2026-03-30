@@ -1786,14 +1786,12 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
 // - Pink: Questionable/potentially incorrect values
 const PDFJS_CDN   = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
 function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) {
   const canvasRef       = useRef(null);
   const containerRef    = useRef(null);
   const renderTask      = useRef(null);
   const overlayRef      = useRef(null);
   const fieldValuesRef  = useRef({});
-  const incomingDocRef  = useRef(null);
 
   const [pdfjsReady, setPdfjsReady] = useState(!!window.pdfjsLib);
   const [pdfDoc,     setPdfDoc]     = useState(null);
@@ -1808,12 +1806,12 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
   const [fieldValues,  setFieldValues]  = useState({});
   const [saveStatus,   setSaveStatus]   = useState('idle');
   const [fieldsLoaded, setFieldsLoaded] = useState(false);
-
-  // Validation rules for field highlighting
-  const [validationRules, setValidationRules] = useState({});
   const [fieldHighlights, setFieldHighlights] = useState({});
+  
+  // Validation rules for questionable fields
+  const [validationRules, setValidationRules] = useState({});
 
-  // ── 1. Load PDF.js from CDN once ────────────────────────────
+  // ── 1. Load PDF.js from CDN ────────────────────────────
   useEffect(() => {
     if (window.pdfjsLib) { setPdfjsReady(true); return; }
     const s = document.createElement('script');
@@ -1839,12 +1837,11 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     setPdfDoc(null);
     setTotalPages(0);
     setLoadError(false);
-    setValidationRules({});
     setFieldHighlights({});
-    incomingDocRef.current = null;
+    setValidationRules({});
   }, [formId]);
 
-  // ── 3. Load PDF — INITIAL load only ───────────
+  // ── 3. Load PDF ─────────────────────────────────────
   useEffect(() => {
     if (!pdfjsReady || !pdfUrl) return;
     setLoadError(false);
@@ -1857,11 +1854,10 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
       .catch(() => setLoadError(true));
   }, [pdfUrl, pdfjsReady]);
 
-  // ── 4. Fetch field positions and validation rules on form load ────────────────────
+  // ── 4. Fetch field positions ─────────────────────────────────
   useEffect(() => {
     if (!sessionId || !formId || !token || fieldsLoaded) return;
     
-    // Fetch field definitions
     fetch(`${API_BASE}/api/fields/${sessionId}/${formId}?token=${token}`)
       .then(r => r.ok ? r.json() : null)
       .then(data => {
@@ -1874,97 +1870,109 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         fieldValuesRef.current = vals;
         setFieldsLoaded(true);
       })
-      .catch(() => {});
+      .catch(err => console.error('Failed to load fields:', err));
+  }, [sessionId, formId, token, fieldsLoaded]);
 
-    // Fetch validation rules for this form
+  // ── 5. Fetch validation rules for questionable fields ──────────
+  useEffect(() => {
+    if (!formId || !token) return;
+    
     fetch(`${API_BASE}/api/validation-rules/${formId}?token=${token}`)
       .then(r => r.ok ? r.json() : null)
       .then(rules => {
-        if (rules) {
+        if (rules && Object.keys(rules).length > 0) {
           setValidationRules(rules);
+        } else {
+          // Default rules for questionable detection
+          setValidationRules({
+            "applicant_name": { placeholder: "APPLICANT NAME" },
+            "agency_name": { placeholder: "AGENCY NAME" },
+            "policy_number": { pattern: "^[A-Z0-9-]+$" },
+            "general_aggregate": { pattern: "^\\$?[0-9,]+$" },
+            "each_occurrence": { pattern: "^\\$?[0-9,]+$" },
+          });
         }
       })
-      .catch(() => {});
-  }, [sessionId, formId, token]);
+      .catch(err => console.error('Failed to load validation rules:', err));
+  }, [formId, token]);
 
-  // ── 5. Validate fields and determine highlights ────────────────────
+  // ── 6. HIGHLIGHT LOGIC - YELLOW (required) + PINK (questionable) ──────────
   useEffect(() => {
     if (!fieldsLoaded || !fields.length) return;
 
     const highlights = {};
     const currentVals = fieldValuesRef.current;
 
+    // YELLOW: These 2 fields are REQUIRED (must be filled)
+    const requiredFields = ["NamedInsured_Signature_A", "NamedInsured_SignatureDate_A"];
+
     fields.forEach(field => {
       const fieldName = field.name;
-      const fieldValue = currentVals[fieldName] || '';
+      const fieldValue = (currentVals[fieldName] || '').toString().trim();
       const rules = validationRules[fieldName] || {};
-
+      
       // Default: no highlight
       highlights[fieldName] = null;
 
-      // Check if this is a required field
-      const isRequired = rules.required || false;
-      const isEmpty = !fieldValue || fieldValue.trim() === '';
-
-      // Yellow highlight: Missing required fields
-      if (isRequired && isEmpty) {
-        highlights[fieldName] = 'missing';
-        return;
+      // 1️⃣ YELLOW highlight - Missing required fields (Signature & Date)
+      if (requiredFields.includes(fieldName)) {
+        const isEmpty = fieldValue === '' || fieldValue === 'null' || fieldValue === 'None';
+        if (isEmpty) {
+          highlights[fieldName] = 'missing';  // YELLOW
+          return;
+        }
       }
 
-      // Pink highlight: Questionable values
-      if (fieldValue && fieldValue.trim() !== '') {
-        // Check for placeholder/default values
-        const isPlaceholder = rules.placeholder && fieldValue === rules.placeholder;
+      // 2️⃣ PINK highlight - Questionable values (for ALL fields)
+      if (fieldValue && fieldValue !== '') {
+        // Check for placeholder values (e.g., "APPLICANT NAME", "XXXXX")
+        const isPlaceholder = rules.placeholder && 
+          (fieldValue === rules.placeholder || 
+           fieldValue.toUpperCase() === rules.placeholder.toUpperCase());
+        
         if (isPlaceholder) {
-          highlights[fieldName] = 'questionable';
+          highlights[fieldName] = 'questionable';  // PINK
           return;
         }
-
-        // Check for suspicious patterns (all caps, weird characters)
+        
+        // Check for suspicious patterns (all caps, dummy data)
         const hasSuspiciousPattern = checkSuspiciousPatterns(fieldValue);
         if (hasSuspiciousPattern) {
-          highlights[fieldName] = 'questionable';
+          highlights[fieldName] = 'questionable';  // PINK
           return;
         }
-
+        
         // Check against validation patterns
         if (rules.pattern && !new RegExp(rules.pattern).test(fieldValue)) {
-          highlights[fieldName] = 'questionable';
-          return;
-        }
-
-        // Check confidence score from AI extraction
-        if (rules.extraction_confidence && rules.extraction_confidence < 0.7) {
-          highlights[fieldName] = 'questionable';
+          highlights[fieldName] = 'questionable';  // PINK
           return;
         }
       }
     });
 
     setFieldHighlights(highlights);
-  }, [fieldValuesRef.current, fieldsLoaded, validationRules]);
+  }, [fieldsLoaded, validationRules]);
 
-  // Helper function to check for suspicious patterns
+  // Helper function to check suspicious patterns
   const checkSuspiciousPatterns = (value) => {
     if (!value) return false;
     
-    // All caps with no spaces (likely placeholder)
+    // All caps with no spaces (likely placeholder like "AGENCY NAME")
     if (value === value.toUpperCase() && value.length > 5 && !value.includes(' ')) {
       return true;
     }
     
-    // Contains placeholder text like "XXX", "____"
-    if (/[X_]{3,}/.test(value)) {
+    // Contains placeholder text like "XXX", "____", "###"
+    if (/[X_#]{3,}/.test(value)) {
       return true;
     }
     
     // Contains common placeholder indicators
-    if (/^(test|sample|demo|example)/i.test(value)) {
+    if (/^(test|sample|demo|example|dummy|placeholder)/i.test(value)) {
       return true;
     }
     
-    // Numbers that look like dummy data (111-11-1111, 123-45-6789)
+    // Dummy numbers
     if (/^(\d)\1{2}-\1{2}-\1{4}$/.test(value) || /^123-45-6789$/.test(value)) {
       return true;
     }
@@ -1972,7 +1980,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     return false;
   };
 
-  // ── 6. Render current page to canvas ─────────────────────────
+  // ── 7. Render current page to canvas ─────────────────────────
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     const render = async () => {
@@ -2006,7 +2014,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     render();
   }, [pdfDoc, pageNum, editMode, fields, pageDims, fieldHighlights]);
 
-  // ── 7. Rebuild overlay on page nav ──────────────────────────
+  // ── 8. Rebuild overlay on page nav ──────────────────────────
   useEffect(() => {
     if (!canvasRef.current || !overlayRef.current || !fieldsLoaded) return;
     const canvas = canvasRef.current;
@@ -2017,7 +2025,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     buildOverlay(scale, canvas.width, canvas.height, fieldValuesRef.current, fieldHighlights);
   }, [pageNum, editMode, fields, fieldsLoaded, pageDims, fieldHighlights]);
 
-  // ── 8. buildOverlay with enhanced highlighting ──────────────────────────
+  // ── 9. buildOverlay with YELLOW and PINK highlighting ──────────────────────────
   const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
     const overlay = overlayRef.current;
     if (!overlay) return;
@@ -2039,32 +2047,27 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
 
       const wrap = document.createElement('div');
       
-      // Determine highlight color based on validation status
       const highlightType = highlights[field.name];
+      
       let backgroundColor = 'transparent';
       let borderColor = '#ccc';
       let borderWidth = '1px';
       let borderStyle = 'solid';
       
-      if (!editMode) {
-        // In view mode, just show subtle borders
-        if (highlightType === 'missing') {
-          borderColor = '#fbbf24'; // yellow border
-          borderWidth = '2px';
-        } else if (highlightType === 'questionable') {
-          borderColor = '#f472b6'; // pink border
-          borderWidth = '2px';
+      // YELLOW for missing required fields
+      if (highlightType === 'missing') {
+        borderColor = '#f59e0b';
+        borderWidth = '2px';
+        if (editMode) {
+          backgroundColor = 'rgba(245, 158, 11, 0.25)';
         }
-      } else {
-        // In edit mode, show full background colors
-        if (highlightType === 'missing') {
-          backgroundColor = 'rgba(251, 191, 36, 0.25)'; // yellow with transparency
-          borderColor = '#fbbf24';
-          borderWidth = '2px';
-        } else if (highlightType === 'questionable') {
-          backgroundColor = 'rgba(244, 114, 182, 0.25)'; // pink with transparency
-          borderColor = '#f472b6';
-          borderWidth = '2px';
+      }
+      // PINK for questionable fields
+      else if (highlightType === 'questionable') {
+        borderColor = '#ec489a';
+        borderWidth = '2px';
+        if (editMode) {
+          backgroundColor = 'rgba(236, 72, 153, 0.2)';
         }
       }
 
@@ -2078,6 +2081,15 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         box-sizing: border-box;
         transition: all 0.1s ease;
       `;
+      
+      // Add tooltips
+      if (!editMode) {
+        if (highlightType === 'missing') {
+          wrap.title = '⚠️ Required field - Signature & Date must be filled. Click Edit to fill.';
+        } else if (highlightType === 'questionable') {
+          wrap.title = '❓ This field may need review - contains placeholder or suspicious data. Click Edit to fix.';
+        }
+      }
 
       const val = liveValues[field.name] ?? field.value ?? '';
 
@@ -2092,7 +2104,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
           width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
           margin:0; cursor:${editMode ? 'pointer' : 'default'};
           opacity:${editMode ? 1 : 0.5};
-          accent-color:${highlightType === 'missing' ? '#fbbf24' : highlightType === 'questionable' ? '#f472b6' : '#4f7cff'};
+          accent-color:${highlightType === 'missing' ? '#f59e0b' : highlightType === 'questionable' ? '#ec489a' : '#4f7cff'};
         `;
         cb.addEventListener('change', e =>
           triggerSave(field.name, e.target.checked ? 'Yes' : 'Off'));
@@ -2116,14 +2128,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
           position:relative;
           z-index:10;
         `;
-        
-        // Add tooltip for guidance
-        if (!editMode && (highlightType === 'missing' || highlightType === 'questionable')) {
-          inp.title = highlightType === 'missing' 
-            ? '⚠️ Required field - needs your input' 
-            : '❓ Please review this field - may need correction';
-        }
-        
         inp.addEventListener('input', e => triggerSave(field.name, e.target.value));
         wrap.appendChild(inp);
       }
@@ -2131,16 +2135,18 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     });
   };
 
-  // ── 9. Local field tracking ──────────────────────────────────
+  // ── 10. Local field tracking ──────────────────────────────────
   const triggerSave = (fieldName, newVal) => {
     fieldValuesRef.current = { ...fieldValuesRef.current, [fieldName]: newVal };
+    if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
+    window._autoSaveTimer = setTimeout(() => {
+      if (editMode) handleToggleEditMode();
+    }, 1500);
   };
 
-  // ── 10. Toggle edit mode ───────────────────────────────────────
+  // ── 11. Save all changes ───────────────────────────────────────
   const handleToggleEditMode = async () => {
     if (editMode) {
-      if (window._saveTimer) { clearTimeout(window._saveTimer); }
-
       const allValues = fieldValuesRef.current;
       const dirty = Object.entries(allValues).filter(([, v]) => v !== undefined);
 
@@ -2156,69 +2162,19 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
 
           if (res.ok) {
             setFieldValues({ ...allValues });
-            _loadPdfInBackground(allValues);
+            setSaveStatus('saved');
+            setTimeout(() => setSaveStatus('idle'), 2000);
           } else {
             setSaveStatus('error');
+            setTimeout(() => setSaveStatus('idle'), 3000);
           }
         } catch {
           setSaveStatus('error');
+          setTimeout(() => setSaveStatus('idle'), 3000);
         }
       }
     }
     setEditMode(m => !m);
-  };
-
-  const _loadPdfInBackground = (currentValues) => {
-    if (!pdfjsReady || !pdfUrl) return;
-
-    const url = `${pdfUrl}${pdfUrl.includes('?') ? '&' : '?'}_r=${Date.now()}`;
-
-    window.pdfjsLib.getDocument(url).promise
-      .then(async (newDoc) => {
-        try {
-          const page    = await newDoc.getPage(pageNum);
-          const offscreen = document.createElement('canvas');
-          const container = containerRef.current;
-          const avail     = container ? container.clientWidth - 48 : 720;
-          const baseVP    = page.getViewport({ scale: 1 });
-          const scale     = Math.min(2.2, Math.max(1.0, avail / baseVP.width));
-          const vp        = page.getViewport({ scale });
-          offscreen.width  = vp.width;
-          offscreen.height = vp.height;
-          const ctx = offscreen.getContext('2d');
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
-
-          const visibleCanvas = canvasRef.current;
-          if (visibleCanvas) {
-            visibleCanvas.width  = offscreen.width;
-            visibleCanvas.height = offscreen.height;
-            visibleCanvas.getContext('2d').drawImage(offscreen, 0, 0);
-          }
-
-          incomingDocRef.current = newDoc;
-          setPdfDoc(newDoc);
-          setTotalPages(newDoc.numPages);
-
-          const pd = pageDims[pageNum - 1];
-          if (pd) {
-            const scale2 = Math.min(2.2, Math.max(1.0, (container ? container.clientWidth - 48 : 720) / pd.width));
-            buildOverlay(scale2, offscreen.width, offscreen.height, currentValues, fieldHighlights);
-          }
-
-          setSaveStatus('saved');
-          setTimeout(() => setSaveStatus('idle'), 2000);
-
-        } catch (ex) {
-          console.warn('Background render failed, falling back:', ex);
-          setPdfDoc(newDoc);
-          setTotalPages(newDoc.numPages);
-          setSaveStatus('saved');
-          setTimeout(() => setSaveStatus('idle'), 2000);
-        }
-      })
-      .catch(() => {
-        setSaveStatus('error');
-      });
   };
 
   const goPage = n => { if (n >= 1 && n <= totalPages) setPageNum(n); };
@@ -2238,17 +2194,17 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
             📄 {formName}
           </span>
           
-          {/* Field status indicators */}
+          {/* Status badges */}
           {!editMode && fieldsLoaded && (missingCount > 0 || questionableCount > 0) && (
             <div style={{ display:'flex', gap:6 }}>
               {missingCount > 0 && (
-                <span style={{ background:'rgba(251, 191, 36, 0.15)', color:'#fbbf24', fontSize:11, padding:'2px 8px', borderRadius:12, border:'1px solid #fbbf24', fontWeight:500 }}>
-                  ⚠️ {missingCount} missing
+                <span style={{ background:'rgba(245, 158, 11, 0.15)', color:'#f59e0b', fontSize:11, padding:'2px 8px', borderRadius:12, border:'1px solid #f59e0b', fontWeight:500 }}>
+                  ⚠️ {missingCount} required field{missingCount !== 1 ? 's' : ''} missing
                 </span>
               )}
               {questionableCount > 0 && (
-                <span style={{ background:'rgba(244, 114, 182, 0.15)', color:'#f472b6', fontSize:11, padding:'2px 8px', borderRadius:12, border:'1px solid #f472b6', fontWeight:500 }}>
-                  ❓ {questionableCount} to review
+                <span style={{ background:'rgba(236, 72, 153, 0.15)', color:'#ec489a', fontSize:11, padding:'2px 8px', borderRadius:12, border:'1px solid #ec489a', fontWeight:500 }}>
+                  ❓ {questionableCount} field{questionableCount !== 1 ? 's' : ''} to review
                 </span>
               )}
             </div>
@@ -2276,14 +2232,14 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
             style={{
               display:'flex', alignItems:'center', gap:4,
               padding:'4px 10px', borderRadius:6,
-              border:`1px solid ${editMode ? '#4f7cff' : '#2a3047'}`,
-              background: editMode ? 'rgba(79,124,255,0.15)' : '#252a3d',
-              color: editMode ? '#4f7cff' : '#8b93b0',
+              border:`1px solid ${editMode ? '#f59e0b' : '#2a3047'}`,
+              background: editMode ? 'rgba(245, 158, 11, 0.15)' : '#252a3d',
+              color: editMode ? '#f59e0b' : '#8b93b0',
               fontSize:12, fontWeight:600, cursor: saveStatus === 'saving' ? 'wait' : 'pointer',
               fontFamily:'inherit', opacity: saveStatus === 'saving' ? 0.7 : 1,
             }}
           >
-            ✏️ {editMode ? 'Done Editing' : 'Edit'}
+            ✏️ {editMode ? 'Done Editing' : 'Edit Fields'}
           </button>
 
           {rendering && (
@@ -2313,18 +2269,18 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
 
       {/* Edit mode hint with color legend */}
       {editMode && (
-        <div style={{ padding:'6px 14px', background:'rgba(79,124,255,0.08)', borderBottom:'1px solid rgba(79,124,255,0.15)', display:'flex', gap:16, flexWrap:'wrap' }}>
-          <span style={{ color:'#4f7cff', fontSize:11, display:'flex', alignItems:'center', gap:4 }}>
-            ✏️ Click any field to edit — click Done Editing to save
+        <div style={{ padding:'6px 14px', background:'rgba(245, 158, 11, 0.08)', borderBottom:'1px solid rgba(245, 158, 11, 0.2)', display:'flex', gap:20, flexWrap:'wrap', alignItems:'center' }}>
+          <span style={{ color:'#f59e0b', fontSize:11, display:'flex', alignItems:'center', gap:4 }}>
+            ✏️ Click any field to edit — click "Done Editing" to save all changes
           </span>
-          <div style={{ display:'flex', gap:12 }}>
+          <div style={{ display:'flex', gap:16 }}>
             <span style={{ fontSize:11, display:'flex', alignItems:'center', gap:4 }}>
-              <span style={{ width:12, height:12, background:'rgba(251,191,36,0.25)', border:'2px solid #fbbf24', borderRadius:2 }}></span>
-              <span style={{ color:'#9aa4bf' }}>Missing required</span>
+              <span style={{ width:14, height:14, background:'rgba(245, 158, 11, 0.3)', border:'2px solid #f59e0b', borderRadius:2 }}></span>
+              <span style={{ color:'#9aa4bf' }}>🟡 Required (Signature & Date) - must fill</span>
             </span>
             <span style={{ fontSize:11, display:'flex', alignItems:'center', gap:4 }}>
-              <span style={{ width:12, height:12, background:'rgba(244,114,182,0.25)', border:'2px solid #f472b6', borderRadius:2 }}></span>
-              <span style={{ color:'#9aa4bf' }}>Needs review</span>
+              <span style={{ width:14, height:14, background:'rgba(236, 72, 153, 0.25)', border:'2px solid #ec489a', borderRadius:2 }}></span>
+              <span style={{ color:'#9aa4bf' }}>🩷 Questionable - please review</span>
             </span>
           </div>
         </div>
@@ -2346,13 +2302,14 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
             {saveStatus === 'saving' && (
               <div style={{
                 position:'absolute', inset:0,
-                background:'rgba(15,23,42,0.45)',
+                background:'rgba(15,23,42,0.65)',
                 display:'flex', flexDirection:'column',
                 alignItems:'center', justifyContent:'center',
                 gap:10, borderRadius:2,
-                backdropFilter:'blur(1px)',
+                backdropFilter:'blur(2px)',
+                zIndex:100,
               }}>
-                <div style={{ width:32, height:32, border:'3px solid rgba(255,255,255,0.2)', borderTopColor:'#fff', borderRadius:'50%', animation:'spin 0.8s linear infinite' }} />
+                <div style={{ width:32, height:32, border:'3px solid rgba(255,255,255,0.2)', borderTopColor:'#f59e0b', borderRadius:'50%', animation:'spin 0.8s linear infinite' }} />
                 <span style={{ color:'#fff', fontSize:13, fontWeight:600 }}>Applying edits…</span>
               </div>
             )}
@@ -2362,7 +2319,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     </div>
   );
 }
-
 function UpgradeModal({ token, user, onClose, onError }) {
   const [billing, setBilling]       = useState('annual');
   const [loadingPlan, setLoadingPlan] = useState(null); // tracks which plan is loading
