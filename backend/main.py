@@ -108,11 +108,11 @@ def get_db():
     conn = psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
     return conn
 
-
 def init_db():
     conn = get_db()
-    cur  = conn.cursor()
+    cur = conn.cursor()
 
+    # ── USERS TABLE ─────────────────────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id                            TEXT PRIMARY KEY,
@@ -145,7 +145,7 @@ def init_db():
         )
     """)
 
-    # Safe migration — add new columns to existing users table if not present
+    # Safe migration — add new columns if they don't exist
     for col, definition in [
         ("organization_name",            "TEXT"),
         ("acord_disclaimer_accepted",    "INTEGER DEFAULT 0"),
@@ -167,6 +167,7 @@ def init_db():
         except Exception:
             conn.rollback()  # column already exists — ignore
 
+    # ── SESSIONS & PROCESSING TABLES ────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS sessions (
             id         TEXT PRIMARY KEY,
@@ -177,8 +178,6 @@ def init_db():
         )
     """)
 
-    # Processing sessions — persisted in DB instead of in-memory dict
-    # pdf_bytes stored separately (binary) to avoid huge JSONB payloads
     cur.execute("""
         CREATE TABLE IF NOT EXISTS processing_sessions (
             id         TEXT PRIMARY KEY,
@@ -189,7 +188,6 @@ def init_db():
         )
     """)
 
-    # Store pdf_bytes per form separately (binary, not in JSONB)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS session_pdf_bytes (
             session_id TEXT NOT NULL,
@@ -200,7 +198,7 @@ def init_db():
         )
     """)
 
-    # Pending signups — stored here until email verified, then moved to users table
+    # ── PENDING SIGNUPS ─────────────────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS pending_signups (
             id                            TEXT PRIMARY KEY,
@@ -216,7 +214,7 @@ def init_db():
         )
     """)
 
-    # ACORD compliance audit log — keep detailed records for audits up to 3x/year
+    # ── ACORD AUDIT LOG ─────────────────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS acord_audit_log (
             id                      TEXT PRIMARY KEY,
@@ -233,12 +231,29 @@ def init_db():
         )
     """)
 
+    # ── ARQ TABLES (Applicant Remediation Questionnaire) ────────
+    # Single clean table - no duplication
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS arq_sessions (
+            id              TEXT PRIMARY KEY,
+            session_id      TEXT NOT NULL,
+            user_id         TEXT NOT NULL,
+            token           TEXT UNIQUE NOT NULL,
+            email           TEXT NOT NULL,
+            status          TEXT DEFAULT 'pending',   -- pending | submitted
+            questions       JSONB NOT NULL,           -- list of questions
+            answers         JSONB,                     -- client responses
+            expires_at      TEXT NOT NULL,
+            submitted_at    TEXT,
+            created_at      TEXT NOT NULL
+        )
+    """)
+
     conn.commit()
     cur.close()
     conn.close()
-    logger.info("✅ PostgreSQL database initialized")
 
-
+    logger.info("✅ PostgreSQL database initialized with ARQ support")
 try:
     init_db()
 except Exception as e:
@@ -4348,3 +4363,697 @@ async def get_validation_rules(form_id: str, user: dict = Depends(get_current_us
     rules = form_rules.get(form_id, {})
     
     return JSONResponse(rules)
+
+
+# ============================================================
+# ARQ ENDPOINTS - Applicant Remediation Questionnaire
+# ============================================================
+
+async def _apply_answers_to_session(session_id: str, answers: dict, form_mapping: dict):
+    proc_session = get_processing_session(session_id)
+    generated_forms = proc_session.get("generated_forms", {})
+    
+    for field_name, answer in answers.items():
+        if not answer or str(answer).strip() in ("", "null", "None"):
+            continue
+        
+        for fid, form_data in generated_forms.items():
+            if field_name in form_data.get("mapped", {}):
+                current_state = form_data.get("field_state", form_data.get("mapped", {}))
+                current_state[field_name] = answer.strip()
+                
+                confidence = form_data.get("confidence", {})
+                confidence[field_name] = "filled"
+                
+                generated_forms[fid]["field_state"] = current_state
+                generated_forms[fid]["confidence"] = confidence
+                generated_forms[fid]["_pdf_cache_hash"] = None
+                break
+    
+    upd_processing_session(session_id, {"generated_forms": generated_forms})
+    logger.info(f"Applied answers to session {session_id}")
+
+
+@app.get("/api/arq/generate-questions/{session_id}")
+async def generate_arq_questions(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    proc_session = get_processing_session(session_id)
+    generated_forms = proc_session.get("generated_forms", {})
+    
+    if not generated_forms:
+        raise HTTPException(400, "No forms generated yet")
+    
+    missing_fields = []
+    
+    for form_id, form_data in generated_forms.items():
+        confidence = form_data.get("confidence", {})
+        field_state = form_data.get("field_state", form_data.get("mapped", {}))
+        
+        for field_name, conf_status in confidence.items():
+            current_value = field_state.get(field_name, "")
+            is_empty = not current_value or str(current_value).strip() in ("", "null", "None")
+            
+            if is_empty or conf_status == "low_confidence":
+                missing_fields.append({
+                    "field_name": field_name,
+                    "form_name": form_data.get("form_name", form_id),
+                    "field_label": field_name.replace("_", " ").replace("/", " "),
+                    "current_value": current_value,
+                    "confidence": conf_status
+                })
+    
+    if not missing_fields:
+        raise HTTPException(400, "No missing fields found! All information is complete.")
+    
+    # Generate simple questions
+    questions = []
+    for f in missing_fields:
+        label = f["field_label"].lower()
+        if "name" in label:
+            question = f"What is the {label}?"
+        elif "date" in label:
+            question = f"What is the {label}? (MM/DD/YYYY)"
+        elif "address" in label:
+            question = f"What is the full {label} (street, city, state, ZIP)?"
+        elif "phone" in label:
+            question = f"What is the {label} number?"
+        elif "email" in label:
+            question = f"What is the {label} address?"
+        else:
+            question = f"Please provide the {label}."
+        
+        questions.append({
+            "field_name": f["field_name"],
+            "form_name": f["form_name"],
+            "field_label": f["field_label"],
+            "question": question,
+            "current_value": f["current_value"],
+            "confidence": f["confidence"]
+        })
+    
+    return {
+        "success": True,
+        "questions": questions,
+        "total_missing": len(missing_fields)
+    }
+
+
+@app.post("/api/arq/send")
+async def send_arq_to_client(
+    request: Request,
+    current_user: dict = Depends(get_current_user)
+):
+    body = await request.json()
+    session_id = body.get("session_id")
+    client_email = body.get("client_email")
+    client_name = body.get("client_name", "")
+    questions = body.get("questions", [])
+    
+    if not session_id or not client_email or not questions:
+        raise HTTPException(400, "Missing required fields")
+    
+    token = secrets.token_urlsafe(32)
+    arq_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO arq_sessions 
+        (id, session_id, user_id, token, email, status, questions, expires_at, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (
+        arq_id, session_id, current_user['id'], token, client_email,
+        "pending", json.dumps(questions), expires_at, now
+    ))
+    conn.commit()
+    cur.close()
+    conn.close()
+    
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    client_link = f"{frontend_url}/client-questionnaire/{token}"
+    
+    # Send email to client
+    subject = f"Insurance Information Needed from {current_user.get('full_name', 'Your agent')}"
+    body_html = f"""
+    <div style="font-family:Arial,sans-serif;max-width:500px;margin:0 auto;padding:20px;">
+        <h2 style="color:#e6007a;">Insurance Information Needed</h2>
+        <p>Dear {client_name or 'Customer'},</p>
+        <p>Your agent needs a few details to complete your insurance application.</p>
+        <p>Please click the button below to answer some simple questions (takes 2-3 minutes).</p>
+        
+        <div style="text-align:center;margin:25px 0;">
+            <a href="{client_link}" style="background:#e6007a;color:white;padding:10px 25px;text-decoration:none;border-radius:6px;">
+                Answer Questions →
+            </a>
+        </div>
+        
+        <p style="color:#666;font-size:12px;">This link expires in 7 days.</p>
+    </div>
+    """
+    
+    _send_generic_email(client_email, subject, f"Please visit: {client_link}", body_html)
+    
+    return {
+        "success": True,
+        "message": f"Questionnaire sent to {client_email}",
+        "share_link": client_link
+    }
+
+
+@app.post("/api/arq/submit/{token}")
+async def submit_arq_answers(
+    token: str,
+    request: Request
+):
+    body = await request.json()
+    answers = body.get("answers", {})
+    
+    if not answers:
+        raise HTTPException(400, "No answers provided")
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM arq_sessions WHERE token = %s", (token,))
+    row = cur.fetchone()
+    
+    if not row:
+        raise HTTPException(404, "Questionnaire not found")
+    
+    arq = dict(row)
+    
+    if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
+        raise HTTPException(410, "Questionnaire has expired")
+    
+    if arq['status'] == 'submitted':
+        raise HTTPException(400, "Already submitted")
+    
+    now = datetime.now(timezone.utc).isoformat()
+    cur.execute("""
+        UPDATE arq_sessions 
+        SET status = 'submitted', answers = %s, submitted_at = %s
+        WHERE id = %s
+    """, (json.dumps(answers), now, arq['id']))
+    conn.commit()
+    
+    questions_list = json.loads(arq['questions']) if isinstance(arq['questions'], str) else arq['questions']
+    
+    field_updates = {}
+    for q in questions_list:
+        field_name = q.get("field_name")
+        answer = answers.get(field_name, "")
+        if answer and answer.strip():
+            field_updates[field_name] = answer.strip()
+    
+    if field_updates:
+        await _apply_answers_to_session(arq['session_id'], field_updates, {})
+    
+    cur.close()
+    conn.close()
+    
+    return {
+        "success": True,
+        "message": "Thank you! Your answers have been submitted.",
+        "fields_updated": len(field_updates)
+    }
+
+
+@app.get("/api/arq/client-view/{token}")
+async def get_arq_client_view(token: str):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM arq_sessions WHERE token = %s", (token,))
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    
+    if not row:
+        raise HTTPException(404, "Questionnaire not found")
+    
+    arq = dict(row)
+    
+    if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
+        return {
+            "success": False,
+            "error": "expired",
+            "message": "This questionnaire link has expired."
+        }
+    
+    if arq['status'] == 'submitted':
+        return {
+            "success": False,
+            "error": "already_submitted",
+            "message": "You have already submitted answers for this questionnaire."
+        }
+    
+    questions = json.loads(arq['questions']) if isinstance(arq['questions'], str) else arq['questions']
+    
+    client_questions = []
+    for q in questions:
+        client_questions.append({
+            "id": q.get("field_name"),
+            "question": q.get("question"),
+            "form_name": q.get("form_name")
+        })
+    
+    return {
+        "success": True,
+        "questions": client_questions,
+        "expires_at": arq['expires_at']
+    }
+
+# ============================================================
+# ARQ ENDPOINTS - Send to Client Feature
+# ============================================================
+@app.api_route("/api/arq/generate-questions/{session_id}", methods=["GET", "POST"])
+async def generate_arq_questions(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Generate questions for missing fields only - with proper field types"""
+    proc_session = get_processing_session(session_id)
+    generated_forms = proc_session.get("generated_forms", {})
+    
+    if not generated_forms:
+        raise HTTPException(400, "No forms generated yet")
+    
+    # Collect ONLY missing/empty fields
+    missing_fields = []
+    
+    for form_id, form_data in generated_forms.items():
+        confidence = form_data.get("confidence", {})
+        field_state = form_data.get("field_state", form_data.get("mapped", {}))
+        schema = form_data.get("schema", {})
+        
+        for field_name, conf_status in confidence.items():
+            current_value = field_state.get(field_name, "")
+            is_empty = not current_value or str(current_value).strip() in ("", "null", "None")
+            
+            if is_empty:
+                # Get field type from schema
+                field_info = schema.get(field_name, {})
+                field_type = "text"  # default
+                if isinstance(field_info, dict):
+                    ft = field_info.get("ft", "")
+                    if "/Btn" in ft:
+                        field_type = "checkbox"
+                    elif "/Ch" in ft:
+                        field_type = "dropdown"
+                    else:
+                        field_type = "text"
+                
+                # Get friendly label
+                friendly_label = ""
+                if isinstance(field_info, dict):
+                    friendly_label = field_info.get("tu", "") or field_info.get("T", "")
+                
+                if not friendly_label:
+                    friendly_label = field_name.replace("_", " ").replace("/", " ").title()
+                    friendly_label = friendly_label.replace("Named Insured ", "").replace("Producer ", "")
+                
+                missing_fields.append({
+                    "field_name": field_name,
+                    "form_name": form_data.get("form_name", form_id),
+                    "field_label": friendly_label,
+                    "field_type": field_type,
+                    "current_value": current_value
+                })
+    
+    if not missing_fields:
+        raise HTTPException(400, "No missing fields found! All information is complete.")
+    
+    # Generate questions based on field type
+    questions = []
+    for f in missing_fields:
+        label = f["field_label"]
+        field_type = f["field_type"]
+        
+        if field_type == "checkbox":
+            question = f"Does your business have {label.lower()}? (Yes/No)"
+            input_type = "checkbox"
+        elif field_type == "dropdown":
+            question = f"Please select the {label.lower()}:"
+            input_type = "dropdown"
+        else:
+            # Text field - create user-friendly question
+            label_lower = label.lower()
+            if "name" in label_lower:
+                question = f"What is the {label_lower}?"
+            elif "date" in label_lower:
+                question = f"What is the {label_lower}? (MM/DD/YYYY)"
+            elif "address" in label_lower:
+                question = f"What is the full {label_lower}?"
+            elif "phone" in label_lower:
+                question = f"What is the {label_lower} number?"
+            elif "email" in label_lower:
+                question = f"What is the {label_lower} address?"
+            elif "fein" in label_lower or "tax" in label_lower:
+                question = f"What is your Federal Tax ID (FEIN)?"
+            elif "revenue" in label_lower:
+                question = f"What is your annual revenue? (in USD)"
+            elif "payroll" in label_lower:
+                question = f"What is your annual payroll? (in USD)"
+            elif "signature" in label_lower:
+                question = f"Please provide your full name as signature:"
+            else:
+                question = f"Please provide the {label_lower}:"
+            input_type = "text"
+        
+        questions.append({
+            "field_name": f["field_name"],
+            "form_name": f["form_name"],
+            "field_label": f["field_label"],
+            "question": question,
+            "field_type": input_type,
+            "current_value": f["current_value"]
+        })
+    
+    return {
+        "success": True, 
+        "questions": questions,
+        "total_missing": len(missing_fields)
+    }
+
+@app.post("/api/arq/send")
+async def send_arq_to_client(request: Request, current_user: dict = Depends(get_current_user)):
+    """Send questionnaire to client"""
+    body = await request.json()
+    session_id = body.get("session_id")
+    client_email = body.get("client_email")
+    questions = body.get("questions", [])
+    
+    if not session_id or not client_email:
+        raise HTTPException(400, "Missing session_id or client_email")
+    
+    # Create unique token
+    token = secrets.token_urlsafe(32)
+    arq_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO arq_sessions 
+        (id, session_id, user_id, token, email, status, questions, expires_at, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (arq_id, session_id, current_user['id'], token, client_email, "pending", 
+          json.dumps(questions), expires_at, now))
+    conn.commit()
+    cur.close()
+    conn.close()
+    
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    client_link = f"{frontend_url}/client-questionnaire/{token}"
+    
+    return {"success": True, "message": "Questionnaire ready", "share_link": client_link}
+
+
+# ============================================================
+# ARQ ENDPOINTS - Send to Client Feature (FINAL)
+# ============================================================
+
+@app.api_route("/api/arq/generate-questions/{session_id}", methods=["GET", "POST"])
+async def generate_arq_questions_final(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Generate questions for missing fields only - with proper field types"""
+    proc_session = get_processing_session(session_id)
+    generated_forms = proc_session.get("generated_forms", {})
+    
+    if not generated_forms:
+        raise HTTPException(400, "No forms generated yet")
+    
+    # Collect ONLY missing/empty fields
+    missing_fields = []
+    
+    for form_id, form_data in generated_forms.items():
+        confidence = form_data.get("confidence", {})
+        field_state = form_data.get("field_state", form_data.get("mapped", {}))
+        schema = form_data.get("schema", {})
+        
+        for field_name, conf_status in confidence.items():
+            current_value = field_state.get(field_name, "")
+            is_empty = not current_value or str(current_value).strip() in ("", "null", "None")
+            
+            if is_empty:
+                # Get field type from schema
+                field_info = schema.get(field_name, {})
+                field_type = "text"
+                if isinstance(field_info, dict):
+                    ft = field_info.get("ft", "")
+                    if "/Btn" in ft:
+                        field_type = "checkbox"
+                    elif "/Ch" in ft:
+                        field_type = "dropdown"
+                    else:
+                        field_type = "text"
+                
+                # Get friendly label
+                friendly_label = ""
+                if isinstance(field_info, dict):
+                    friendly_label = field_info.get("tu", "") or field_info.get("T", "")
+                
+                if not friendly_label:
+                    friendly_label = field_name.replace("_", " ").replace("/", " ").title()
+                    friendly_label = friendly_label.replace("Named Insured ", "").replace("Producer ", "")
+                
+                missing_fields.append({
+                    "field_name": field_name,
+                    "form_name": form_data.get("form_name", form_id),
+                    "field_label": friendly_label,
+                    "field_type": field_type,
+                    "current_value": current_value
+                })
+    
+    if not missing_fields:
+        raise HTTPException(400, "No missing fields found! All information is complete.")
+    
+    # Generate questions based on field type
+    questions = []
+    for f in missing_fields:
+        label = f["field_label"]
+        field_type = f["field_type"]
+        
+        if field_type == "checkbox":
+            question = f"Does your business have {label.lower()}? (Yes/No)"
+            input_type = "checkbox"
+        elif field_type == "dropdown":
+            question = f"Please select the {label.lower()}:"
+            input_type = "dropdown"
+        else:
+            label_lower = label.lower()
+            
+            import re
+            
+            # Clean the label - remove all instruction text
+            clean_label = label_lower
+            
+            # Remove "enter text" and similar phrases
+            clean_label = re.sub(r'enter\s+text[:\s]*', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'enter\s+[a-z]\s+for\s+[a-z]+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'please\s+provide\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'please\s+enter\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'enter\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'provide\s+the\s+', '', clean_label, flags=re.IGNORECASE)
+            
+            # Remove parentheses and brackets content
+            clean_label = re.sub(r'\s*\([^)]*\)\s*', ' ', clean_label)
+            clean_label = re.sub(r'\s*\[[^\]]*\]\s*', ' ', clean_label)
+            
+            # Remove common prefixes
+            clean_label = re.sub(r'^the\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'^additional\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'^insured\'s\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'^applicant\'s\s+', '', clean_label, flags=re.IGNORECASE)
+            
+            # Clean up spaces and punctuation
+            clean_label = re.sub(r'\s+', ' ', clean_label).strip()
+            clean_label = clean_label.rstrip(':').rstrip('?').rstrip('.')
+            
+            # Skip if label is garbage
+            if not clean_label or len(clean_label) < 3:
+                continue
+            
+            # Known field mappings for better questions
+            field_mappings = {
+                "additional interest": "Who is the additional interest?",
+                "additional insured": "Who is the additional insured?",
+                "certificate holder": "Who is the certificate holder?",
+                "mortgagee": "Who is the mortgagee?",
+                "loss payee": "Who is the loss payee?",
+                "applicant name": "What is your business's full legal name?",
+                "dba name": "Does your business operate under any other name?",
+            }
+            
+            # Check for known mappings
+            question = None
+            for key, mapped_q in field_mappings.items():
+                if key in clean_label:
+                    question = mapped_q
+                    break
+            
+            # If no mapping found, generate question
+            if not question:
+                if "name" in clean_label:
+                    question = f"What is the {clean_label}?"
+                elif "date" in clean_label:
+                    question = f"What is the {clean_label}? (MM/DD/YYYY)"
+                elif "address" in clean_label:
+                    question = f"What is the full {clean_label}?"
+                elif "phone" in clean_label:
+                    question = f"What is the {clean_label} number?"
+                elif "email" in clean_label:
+                    question = f"What is the {clean_label} address?"
+                elif "fein" in clean_label or "tax" in clean_label:
+                    question = "What is your Federal Tax ID (FEIN)?"
+                elif "revenue" in clean_label:
+                    question = "What is your annual revenue? (in USD)"
+                elif "payroll" in clean_label:
+                    question = "What is your annual payroll? (in USD)"
+                elif "signature" in clean_label:
+                    question = "Please provide your full name as signature:"
+                elif "yes" in clean_label or "no" in clean_label:
+                    question = f"Please answer: {clean_label}? (Yes/No)"
+                    input_type = "checkbox"
+                else:
+                    # Capitalize first letter
+                    clean_label = clean_label[0].upper() + clean_label[1:] if len(clean_label) > 1 else clean_label
+                    question = f"Please provide the {clean_label}:"
+            
+            input_type = "text"
+
+        questions.append({
+            "field_name": f["field_name"],
+            "form_name": f["form_name"],
+            "field_label": f["field_label"],
+            "question": question,
+            "field_type": input_type,
+            "current_value": f["current_value"]
+        })
+    
+    return {
+        "success": True, 
+        "questions": questions,
+        "total_missing": len(missing_fields)
+    }
+
+@app.post("/api/arq/generate")
+async def generate_arq(request: Request, user=Depends(get_current_user)):
+    body = await request.json()
+    session_id = body.get("session_id")
+
+    if not session_id:
+        raise HTTPException(400, "session_id required")
+
+    session = get_processing_session(session_id)
+
+    # 🔥 IMPORTANT: yaha adjust karna hai based on your data
+    missing_fields = session.get("missing_fields") or session.get("sqs") or {}
+
+    if not missing_fields:
+        raise HTTPException(400, "No missing fields found")
+
+    questions = []
+
+    for field_key, meta in missing_fields.items():
+        # fallback handling
+        label = (
+            meta.get("label")
+            or meta.get("field_label")
+            or field_key.replace("_", " ").title()
+        )
+
+        question = f"Please provide {label}"
+
+        questions.append({
+            "field_key": field_key,
+            "question": question,
+            "form_ids": meta.get("forms", [])
+        })
+
+    # ── Create ARQ Session ─────────────────────
+    arq_id = str(uuid.uuid4())
+    token  = secrets.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+
+    conn = get_db(); cur = conn.cursor()
+
+    cur.execute("""
+        INSERT INTO arq_sessions (id, session_id, user_id, token, expires_at, created_at)
+        VALUES (%s,%s,%s,%s,%s,%s)
+    """, (
+        arq_id,
+        session_id,
+        user["id"],
+        token,
+        expires,
+        datetime.now(timezone.utc).isoformat()
+    ))
+
+    # ── Save Questions ─────────────────────────
+    for q in questions:
+        cur.execute("""
+            INSERT INTO arq_questions (id, arq_id, field_key, question, form_ids, created_at)
+            VALUES (%s,%s,%s,%s,%s,%s)
+        """, (
+            str(uuid.uuid4()),
+            arq_id,
+            q["field_key"],
+            q["question"],
+            json.dumps(q["form_ids"]),
+            datetime.now(timezone.utc).isoformat()
+        ))
+
+    conn.commit()
+    cur.close(); conn.close()
+
+    return {
+        "success": True,
+        "arq_id": arq_id,
+        "link": f"http://localhost:5173/arq/{token}",
+        "questions_count": len(questions)
+    }
+
+
+@app.get("/api/arq/client-view/{token}")
+async def get_arq_client_view(token: str):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM arq_sessions WHERE token = %s", (token,))
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+
+    if not row:
+        raise HTTPException(404, "Questionnaire not found")
+
+    arq = dict(row)
+
+    # Check expiry
+    if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
+        return {
+            "success": False,
+            "error": "expired",
+            "message": "This questionnaire link has expired."
+        }
+
+    if arq['status'] == 'submitted':
+        return {
+            "success": False,
+            "error": "already_submitted",
+            "message": "You have already submitted your answers."
+        }
+
+    questions = arq['questions'] if isinstance(arq['questions'], list) else json.loads(arq['questions'])
+
+    return {
+        "success": True,
+        "questions": questions,
+        "client_name": arq.get('email', '').split('@')[0],  # simple name
+        "expires_at": arq['expires_at']
+    }

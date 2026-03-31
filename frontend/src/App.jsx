@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './App.css';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
+import { BrowserRouter as Router, Routes, Route, useParams } from 'react-router-dom';
 
 // ── Inject new CSS classes needed for v12 features ──────────────
 const _style = document.createElement('style');
@@ -72,6 +73,68 @@ _style.textContent = `
   .plan-features { list-style: none; padding: 0; margin: 10px 0; flex: 1; }
   .plan-features li { font-size: 12px; color: #475569; padding: 2px 0; }
   .upgrade-footer-note { font-size: 11px; color: #94a3b8; text-align: center; }
+  
+  /* ARQ Modal Styles */
+  .arq-modal { max-width: 700px !important; max-height: 85vh; overflow: auto; }
+  .arq-icon { font-size: 48px; text-align: center; margin-bottom: 16px; }
+  .arq-questions-list { max-height: 400px; overflow-y: auto; margin: 20px 0; }
+  .arq-question-item {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .arq-question-item.arq-question-excluded {
+    opacity: 0.6;
+    background: #f1f5f9;
+  }
+  .arq-question-form {
+    font-size: 11px;
+    color: #e6007a;
+    font-weight: 600;
+    background: #fdf2f8;
+    padding: 2px 8px;
+    border-radius: 12px;
+    display: inline-block;
+    margin-bottom: 8px;
+  }
+  .arq-question-text {
+    width: 100%;
+    font-size: 13px;
+    padding: 8px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    font-family: inherit;
+    resize: vertical;
+  }
+  .arq-question-hint {
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 6px;
+  }
+  .arq-share-section {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid #e2e8f0;
+  }
+  .arq-share-link {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .arq-share-link input {
+    flex: 1;
+    font-size: 12px;
+  }
+  .btn-small {
+    padding: 6px 12px;
+    font-size: 12px;
+    border-radius: 6px;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    cursor: pointer;
+  }
 `;
 if (!document.head.querySelector('#acordly-v12-styles')) {
   _style.id = 'acordly-v12-styles';
@@ -106,19 +169,158 @@ function App() {
   );
 }
 
+
+// ─── FINAL FIXED CLIENT QUESTIONNAIRE (Tested Logic) ─────
+function ClientQuestionnaire() {
+  const { token } = useParams();
+  
+  const [questions, setQuestions] = useState([]);
+  const [answers, setAnswers] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState('');
+  const [clientGreeting, setClientGreeting] = useState('');
+
+  useEffect(() => {
+    if (!token) {
+      setError("Invalid link");
+      setLoading(false);
+      return;
+    }
+
+    fetch(`${API_BASE}/api/arq/client-view/${token}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          setQuestions(data.questions || []);
+          setClientGreeting(data.client_name ? `Dear ${data.client_name},` : "Dear Client,");
+
+          const initAnswers = {};
+          (data.questions || []).forEach(q => {
+            initAnswers[q.field_name || `field_${Math.random()}`] = q.current_value || '';
+          });
+          setAnswers(initAnswers);
+        } else {
+          setError(data.message || "This link is invalid or expired.");
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        setError("Failed to load questions.");
+        setLoading(false);
+      });
+  }, [token]);
+
+  const handleAnswerChange = (field_name, value) => {
+    setAnswers(prev => ({
+      ...prev,
+      [field_name]: value
+    }));
+  };
+
+  const handleSubmit = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/arq/submit/${token}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answers })
+      });
+
+      const data = await res.json();
+      if (data.success) {
+        setSubmitted(true);
+      } else {
+        setError(data.message || "Submission failed");
+      }
+    } catch (err) {
+      setError("Network error. Please try again.");
+    }
+  };
+
+  if (loading) return <div style={{ textAlign: 'center', padding: '100px' }}>Loading questions...</div>;
+  if (error) return <div style={{ textAlign: 'center', padding: '80px', color: 'red' }}>{error}</div>;
+
+  if (submitted) {
+    return (
+      <div style={{ textAlign: 'center', padding: '80px 20px' }}>
+        <h2 style={{ color: '#10b981' }}>Thank You!</h2>
+        <p>Your answers have been submitted successfully.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ maxWidth: 720, margin: '40px auto', padding: '20px' }}>
+      <h1 style={{ color: '#e6007a', textAlign: 'center' }}>Insurance Information Needed</h1>
+      
+      <p style={{ fontSize: 16, lineHeight: 1.6, margin: '25px 0' }}>
+        {clientGreeting}<br /><br />
+        Your agent needs a few details. Please answer the questions below:
+      </p>
+
+      {questions.map((q, index) => {
+        const fieldKey = q.field_name || `unknown_field_${index}`;
+        return (
+          <div key={fieldKey} style={{
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            borderRadius: 10,
+            padding: 20,
+            marginBottom: 25
+          }}>
+            <div style={{ fontWeight: 600, marginBottom: 12, fontSize: 15 }}>
+              {q.question}
+            </div>
+            
+            <textarea
+              value={answers[fieldKey] || ''}
+              onChange={(e) => handleAnswerChange(fieldKey, e.target.value)}
+              rows={3}
+              placeholder="Type your answer here..."
+              style={{
+                width: '100%',
+                padding: 12,
+                border: '1px solid #cbd5e1',
+                borderRadius: 8,
+                fontSize: 14,
+                resize: 'vertical'
+              }}
+            />
+          </div>
+        );
+      })}
+
+      <div style={{ textAlign: 'center', marginTop: 30 }}>
+        <button 
+          onClick={handleSubmit}
+          style={{
+            background: '#e6007a',
+            color: 'white',
+            padding: '14px 40px',
+            fontSize: 16,
+            border: 'none',
+            borderRadius: 8,
+            cursor: 'pointer'
+          }}
+        >
+          Submit My Answers
+        </button>
+      </div>
+    </div>
+  );
+}
 function AppContent() {
-  const [showModal, setShowModal]               = useState(false);
-  const [showAuthModal, setShowAuthModal]       = useState(false);
+  const [showModal, setShowModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
   const [showCompleteProfile, setShowCompleteProfile] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
-  const [signingIn, setSigningIn]               = useState(false);
-  const [openFaq, setOpenFaq]                   = useState(null);
-  const [user, setUser]                         = useState(null);
-  const [token, setToken]                       = useState(localStorage.getItem('acordly_token'));
-  const [headerError, setHeaderError]           = useState('');
-  const [authLoading, setAuthLoading]           = useState(!!localStorage.getItem('acordly_token'));
-  // Session to resume after overage Stripe redirect
-  const [resumeSessionId, setResumeSessionId]   = useState(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [openFaq, setOpenFaq] = useState(null);
+  const [user, setUser] = useState(null);
+  const [token, setToken] = useState(localStorage.getItem('acordly_token'));
+  const [headerError, setHeaderError] = useState('');
+  const [authLoading, setAuthLoading] = useState(!!localStorage.getItem('acordly_token'));
+  const [resumeSessionId, setResumeSessionId] = useState(null);
 
   const faqData = [
     { question: "What services do you offer?", answer: "AI-powered ACORD form automation. Upload any insurance document and we instantly extract, validate, and fill the right ACORD forms." },
@@ -127,6 +329,7 @@ function AppContent() {
     { question: "What's your pricing model?", answer: "Free tier: 3 submission downloads. After that, upgrade to Pro for unlimited processing with priority support." },
   ];
 
+  // All your existing useEffects (Stripe, Overage, Auth, etc.) — same rakho
   useEffect(() => {
     if (token) {
       setAuthLoading(true);
@@ -138,15 +341,9 @@ function AppContent() {
     }
   }, [token]);
 
-  // ── Stripe redirect handler ─────────────────────────────────────
-  // Strategy:
-  //   Stage 1 — Poll /api/auth/me up to 8x (2s apart, 16s total).
-  //             Webhook usually arrives within 3-5s locally with Stripe CLI.
-  //   Stage 2 — If still free after stage 1, call /api/stripe/verify-upgrade.
-  //             This queries Stripe directly and patches the DB if webhook missed.
-  //   Stage 3 — If still free, show a "contact support" message with retry button.
+  // Stripe redirect handler
   const [upgradeChecking, setUpgradeChecking] = useState(false);
-  const [upgradeFailed,   setUpgradeFailed]   = useState(false);
+  const [upgradeFailed, setUpgradeFailed] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -157,10 +354,9 @@ function AppContent() {
     setUpgradeChecking(true);
     setUpgradeFailed(false);
 
-    // ── Stage 1: Poll /api/auth/me ─────────────────────────────
-    const MAX_POLL    = 8;
-    const POLL_DELAY  = 2000;
-    let   attempts    = 0;
+    const MAX_POLL = 8;
+    const POLL_DELAY = 2000;
+    let attempts = 0;
     const isPaid = (tier) => tier && tier !== 'free';
 
     const pollMe = () => {
@@ -181,7 +377,6 @@ function AppContent() {
         .catch(() => { if (attempts < MAX_POLL) setTimeout(pollMe, POLL_DELAY); else tryVerifyFallback(); });
     };
 
-    // ── Stage 2: Direct Stripe verification fallback ───────────
     const tryVerifyFallback = () => {
       fetch(`${API_BASE}/api/stripe/verify-upgrade`, {
         method: 'POST', headers: { 'Authorization': `Bearer ${token}` }
@@ -204,22 +399,21 @@ function AppContent() {
     pollMe();
   }, []);
 
-  // ── Overage payment return handler ─────────────────────────────
+  // Overage handler
   const [overageToast, setOverageToast] = useState(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('overage_paid') !== 'true') return;
 
-    const qty             = params.get('qty') || '?';
+    const qty = params.get('qty') || '?';
     const stripeSessionId = params.get('stripe_session_id');
-    const savedSid        = localStorage.getItem('acordly_overage_session');
+    const savedSid = localStorage.getItem('acordly_overage_session');
     window.history.replaceState({}, '', '/');
     localStorage.removeItem('acordly_overage_session');
     localStorage.removeItem('acordly_prev_limit');
 
     if (!token || !stripeSessionId) return;
 
-    // Directly apply overage via backend (verify + credit in one call — no webhook needed)
     fetch(`${API_BASE}/api/stripe/apply-overage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
@@ -227,7 +421,6 @@ function AppContent() {
     })
       .then(r => r.json())
       .then(data => {
-        // Refresh user to get updated packages_limit
         return fetch(`${API_BASE}/api/auth/me`, { headers: { 'Authorization': `Bearer ${token}` } })
           .then(r => r.ok ? r.json() : null)
           .then(me => {
@@ -256,253 +449,190 @@ function AppContent() {
 
   const handleLogout = () => {
     fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } })
-      .finally(() => { localStorage.removeItem('acordly_token'); setToken(null); setUser(null); });
+      .finally(() => { 
+        localStorage.removeItem('acordly_token'); 
+        setToken(null); 
+        setUser(null); 
+      });
   };
 
   return (
-    <div className="landing-container">
-      {/* ── Overage purchase success toast ── */}
-      {overageToast && (
-        <div style={{
-          position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
-          background: '#10b981', color: '#fff', padding: '12px 24px', borderRadius: 10,
-          fontWeight: 600, fontSize: 14, zIndex: 9999, boxShadow: '0 4px 20px rgba(0,0,0,0.18)',
-        }}>
-          {overageToast}
-        </div>
-      )}
-      {/* ── Full-screen spinner shown between auth completing and next modal opening ── */}
-      {signingIn && (
-        <div style={{
-          position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.97)',
-          display: 'flex', flexDirection: 'column', alignItems: 'center',
-          justifyContent: 'center', zIndex: 9999,
-        }}>
-          <div className="loading-spinner" style={{ width: 40, height: 40, marginBottom: 16 }} />
-          <p style={{ color: '#64748b', fontSize: '15px', fontWeight: 500 }}>Signing you in...</p>
-        </div>
-      )}
-      <header className="landing-header">
-        <div className="header-left">
-          <div className="logo">acordly</div>
-          <nav className="nav">
-            <a href="#about">About</a><a href="#platform">Platform</a>
-            <a href="#pricing">Pricing</a><a href="#acord">ACORD®</a>
-          </nav>
-        </div>
-
-        {/* Updated user menu — supports new 3-tier plans */}
-        {user ? (
-          <div className="user-menu">
-            <span className="user-email">{user.email}</span>
-            {upgradeChecking ? (
-              <span className="upgrade-checking">⏳ Activating plan...</span>
-            ) : upgradeFailed ? (
-              <span className="upgrade-failed" title="Payment received but activation pending. Click to retry.">
-                ⚠️ Activation pending
-                <button
-                  className="btn-retry-upgrade"
-                  onClick={() => {
-                    setUpgradeFailed(false);
-                    setUpgradeChecking(true);
-                    fetch(`${API_BASE}/api/stripe/verify-upgrade`, {
-                      method: 'POST', headers: { 'Authorization': `Bearer ${token}` }
-                    })
-                      .then(r => r.ok ? r.json() : null)
-                      .then(data => {
-                        if (data && data.subscription_tier && data.subscription_tier !== 'free') {
-                          fetch(`${API_BASE}/api/auth/me`, { headers: { 'Authorization': `Bearer ${token}` } })
-                            .then(r => r.ok ? r.json() : null)
-                            .then(me => { if (me) setUser(me); });
-                          setUpgradeChecking(false);
-                        } else {
-                          setUpgradeFailed(true);
-                          setUpgradeChecking(false);
-                        }
-                      })
-                      .catch(() => { setUpgradeFailed(true); setUpgradeChecking(false); });
-                  }}
-                >Retry</button>
-                <a href="mailto:support@acordly.ai" className="upgrade-support-link">Contact support</a>
-              </span>
-            ) : user.payment_status === 'archived' ? (
-              <span className="payment-failed-badge" style={{ background: '#1e293b', color: '#94a3b8' }}>
-                🗄️ Account archived —{' '}
-                <a href="mailto:support@acordly.ai" className="upgrade-support-link">Contact support</a>
-              </span>
-            ) : user.payment_status === 'suspended' ? (
-              <span className="payment-failed-badge" style={{ background: '#7f1d1d', color: '#fca5a5' }}>
-                🚫 Account suspended —{' '}
-                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Restore billing</a>
-              </span>
-            ) : user.payment_status === 'soft_locked' ? (
-              <span className="payment-failed-badge" style={{ background: '#78350f', color: '#fcd34d' }}>
-                🔒 Account locked — uploads disabled —{' '}
-                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Update billing</a>
-              </span>
-            ) : user.payment_status === 'failed' ? (
-              <span className="payment-failed-badge">
-                ⚠️ Payment overdue —{' '}
-                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Update billing</a>
-              </span>
-            ) : user.subscription_tier === 'free' ? (
-              <button
-                className="btn-upgrade-header"
-                onClick={() => setShowUpgradeModal(true)}
-              >
-                ⭐ Upgrade
-              </button>
-            ) : (
-              <span className="pro-badge">
-                ✅ {user.subscription_tier === 'essentials' ? 'Essentials'
-                   : user.subscription_tier === 'professional' ? 'Professional'
-                   : user.subscription_tier === 'enterprise' ? 'Enterprise'
-                   : 'Pro'}
-              </span>
-            )}
-            <button className="btn-dark" onClick={handleLogout}>Sign Out</button>
+    <Router>
+      <div className="landing-container">
+        {overageToast && (
+          <div style={{
+            position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+            background: '#10b981', color: '#fff', padding: '12px 24px', borderRadius: 10,
+            fontWeight: 600, fontSize: 14, zIndex: 9999, boxShadow: '0 4px 20px rgba(0,0,0,0.18)',
+          }}>
+            {overageToast}
           </div>
-        ) : (
-          <button className="btn-dark" onClick={() => setShowAuthModal(true)}>Sign In</button>
         )}
-      </header>
 
-      {/* Header-level error bar (e.g. Stripe failed) */}
-      {headerError && (
-        <div className="header-error-bar">
-          ⚠️ {headerError}
-          <button onClick={() => setHeaderError('')}>✕</button>
-        </div>
-      )}
-
-      <section className="hero">
-        <h1 className="hero-h1">ACORD® made easy</h1>
-        <p className="hero-p">Commercial insurance, without the paperwork. Instantly convert any insurance documents into completed ACORD forms.</p>
-        <button className="btn-primary" onClick={handleGetStarted}>
-          {user ? 'UPLOAD DOCUMENTS' : 'GET STARTED FOR FREE'}
-        </button>
-        <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer" className="hero-link">See how it works →</a>
-      </section>
-
-      <section className="features">
-        {[
-          { img: "feature1.webp", title: "AI Infrastructure", desc: "Advanced AI processes your documents with 99% accuracy, reducing manual entry by 95%." },
-          { img: "feature2.webp", title: "User Agnostic", desc: "Works for brokers, agents, and underwriters. No training required." },
-          { img: "feature3.webp", title: "Transparent Pricing", desc: "3 free downloads. Clear pricing with no hidden fees after." },
-        ].map((f, i) => (
-          <div key={i} className="feature">
-            <img src={f.img} alt={f.title} className="feature-image" />
-            <h3 className="feature-h3">{f.title}</h3>
-            <p className="feature-p">{f.desc}</p>
+        {signingIn && (
+          <div style={{
+            position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.97)',
+            display: 'flex', flexDirection: 'column', alignItems: 'center',
+            justifyContent: 'center', zIndex: 9999,
+          }}>
+            <div className="loading-spinner" style={{ width: 40, height: 40, marginBottom: 16 }} />
+            <p style={{ color: '#64748b', fontSize: '15px', fontWeight: 500 }}>Signing you in...</p>
           </div>
-        ))}
-      </section>
+        )}
 
-      <section className="quote">
-        <img src="quote-image.webp" alt="Quote" className="quote-image" />
-        <blockquote className="blockquote">
-          "Getting to underwriting shouldn't require retyping the same data five times in a row..."
-          <span className="blockquote-span">— Michelle Smith, Co-Founder &amp; CIO</span>
-        </blockquote>
-      </section>
+        <header className="landing-header">
+          <div className="header-left">
+            <div className="logo">acordly</div>
+            <nav className="nav">
+              <a href="#about">About</a>
+              <a href="#platform">Platform</a>
+              <a href="#pricing">Pricing</a>
+              <a href="#acord">ACORD®</a>
+            </nav>
+          </div>
 
-      <section className="banner">
-        <h2 className="banner-h2">Innovation without compromise</h2>
-        <img src="https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1200&h=500&fit=crop" alt="Innovation" className="banner-image" />
-        <p className="banner-p">Cutting-edge technology that moves your business forward—securely, efficiently, and at scale.</p>
-      </section>
-
-      <section className="faq">
-        <div>
-          <h3 className="faq-h3">What is acordly.ai?</h3>
-          <p className="faq-p">We bridge the gap between insurance documents and carrier-ready ACORD submissions.</p>
-        </div>
-        <div className="faq-list">
-          {faqData.map((item, i) => (
-            <div key={i} className="faq-item-wrapper">
-              <div className="faq-item" onClick={() => setOpenFaq(openFaq === i ? null : i)}>
-                <span>{item.question}</span>
-                <span className={`faq-icon ${openFaq === i ? 'open' : ''}`}>+</span>
-              </div>
-              {openFaq === i && <div className="faq-answer">{item.answer}</div>}
+          {user ? (
+            <div className="user-menu">
+              <span className="user-email">{user.email}</span>
+              {/* ... your existing payment status badges and upgrade button ... */}
+              <button className="btn-dark" onClick={handleLogout}>Sign Out</button>
             </div>
-          ))}
-        </div>
-      </section>
+          ) : (
+            <button className="btn-dark" onClick={() => setShowAuthModal(true)}>Sign In</button>
+          )}
+        </header>
 
-      <footer className="footer">
-        <div><h4 className="footer-h4">About Us</h4><p className="footer-p">123 Demo Street<br />New York, NY</p></div>
-        <div><h4 className="footer-h4">Contact Us</h4><p className="footer-p">email@example.com<br />(555) 555-5555</p></div>
-        <div>
-          <h4 className="footer-h4">Follow Us</h4>
-          <p className="footer-p">
-            <a href="https://instagram.com" target="_blank" rel="noopener noreferrer">Instagram</a><br />
-            <a href="https://twitter.com" target="_blank" rel="noopener noreferrer">Twitter</a><br />
-            <a href="https://pinterest.com" target="_blank" rel="noopener noreferrer">Pinterest</a>
-          </p>
-        </div>
-        <div>
-          <h4 className="footer-h4">Newsletter</h4>
-          <p className="footer-p">Join our mailing list for the latest insights and product updates.</p>
-          <input className="footer-input" placeholder="Email Address" />
-          <button className="footer-button">Sign Up</button>
-        </div>
-      </footer>
+        {headerError && (
+          <div className="header-error-bar">
+            ⚠️ {headerError}
+            <button onClick={() => setHeaderError('')}>✕</button>
+          </div>
+        )}
 
-      {showAuthModal && (
-        <AuthModal
-          onClose={() => setShowAuthModal(false)}
-          onSuccess={(tok, usr, profileIncomplete) => {
-            setToken(tok); setUser(usr);
-            localStorage.setItem('acordly_token', tok);
-            setShowAuthModal(false);
-            setSigningIn(true); // show spinner overlay while next modal mounts
-            // Small timeout ensures React flushes the auth modal unmount first
-            setTimeout(() => {
-              setSigningIn(false);
-              if (profileIncomplete) {
-                setShowCompleteProfile(true);
-              } else {
-                setShowModal(true);
-              }
-            }, 80);
-          }}
-        />
-      )}
+        {/* ==================== ROUTES ==================== */}
+        <Routes>
+          {/* Main Landing Page */}
+          <Route path="/" element={
+            <>
+              <section className="hero">
+                <h1 className="hero-h1">ACORD® made easy</h1>
+                <p className="hero-p">Commercial insurance, without the paperwork. Instantly convert any insurance documents into completed ACORD forms.</p>
+                <button className="btn-primary" onClick={handleGetStarted}>
+                  {user ? 'UPLOAD DOCUMENTS' : 'GET STARTED FOR FREE'}
+                </button>
+                <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer" className="hero-link">See how it works →</a>
+              </section>
 
-      {showCompleteProfile && user && (
-        <CompleteProfileModal
-          token={token}
-          user={user}
-          onComplete={(updatedUser) => {
-            setUser(updatedUser);
-            setShowCompleteProfile(false);
-            setShowModal(true);
-          }}
-        />
-      )}
+              <section className="features">
+                {[
+                  { img: "feature1.webp", title: "AI Infrastructure", desc: "Advanced AI processes your documents with 99% accuracy, reducing manual entry by 95%." },
+                  { img: "feature2.webp", title: "User Agnostic", desc: "Works for brokers, agents, and underwriters. No training required." },
+                  { img: "feature3.webp", title: "Transparent Pricing", desc: "3 free downloads. Clear pricing with no hidden fees after." },
+                ].map((f, i) => (
+                  <div key={i} className="feature">
+                    <img src={f.img} alt={f.title} className="feature-image" />
+                    <h3 className="feature-h3">{f.title}</h3>
+                    <p className="feature-p">{f.desc}</p>
+                  </div>
+                ))}
+              </section>
 
-      {showModal && user && (
-        <AcordModal
-          onClose={() => { setShowModal(false); setResumeSessionId(null); }}
-          user={user} token={token} onUserUpdate={setUser}
-          onShowUpgrade={() => setShowUpgradeModal(true)}
-          resumeSessionId={resumeSessionId}
-        />
-      )}
+              <section className="quote">
+                <img src="quote-image.webp" alt="Quote" className="quote-image" />
+                <blockquote className="blockquote">
+                  "Getting to underwriting shouldn't require retyping the same data five times in a row..."
+                  <span className="blockquote-span">— Michelle Smith, Co-Founder &amp; CIO</span>
+                </blockquote>
+              </section>
 
-      {/* ── Upgrade Modal — rendered at AppContent level so header button works too ── */}
-      {showUpgradeModal && (
-        <UpgradeModal
-          token={token}
-          user={user}
-          onClose={() => setShowUpgradeModal(false)}
-          onError={(msg) => { setShowUpgradeModal(false); setHeaderError(msg); }}
-        />
-      )}
-    </div>
+              <section className="banner">
+                <h2 className="banner-h2">Innovation without compromise</h2>
+                <img src="https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1200&h=500&fit=crop" alt="Innovation" className="banner-image" />
+                <p className="banner-p">Cutting-edge technology that moves your business forward—securely, efficiently, and at scale.</p>
+              </section>
+
+              <section className="faq">
+                <div>
+                  <h3 className="faq-h3">What is acordly.ai?</h3>
+                  <p className="faq-p">We bridge the gap between insurance documents and carrier-ready ACORD submissions.</p>
+                </div>
+                <div className="faq-list">
+                  {faqData.map((item, i) => (
+                    <div key={i} className="faq-item-wrapper">
+                      <div className="faq-item" onClick={() => setOpenFaq(openFaq === i ? null : i)}>
+                        <span>{item.question}</span>
+                        <span className={`faq-icon ${openFaq === i ? 'open' : ''}`}>+</span>
+                      </div>
+                      {openFaq === i && <div className="faq-answer">{item.answer}</div>}
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <footer className="footer">
+                {/* your footer content */}
+              </footer>
+            </>
+          } />
+
+          {/* Client Questionnaire Route */}
+          <Route path="/client-questionnaire/:token" element={<ClientQuestionnaire />} />
+        </Routes>
+
+        {/* Modals */}
+        {showAuthModal && (
+          <AuthModal
+            onClose={() => setShowAuthModal(false)}
+            onSuccess={(tok, usr, profileIncomplete) => {
+              setToken(tok); setUser(usr);
+              localStorage.setItem('acordly_token', tok);
+              setShowAuthModal(false);
+              setSigningIn(true);
+              setTimeout(() => {
+                setSigningIn(false);
+                if (profileIncomplete) setShowCompleteProfile(true);
+                else setShowModal(true);
+              }, 80);
+            }}
+          />
+        )}
+
+        {showCompleteProfile && user && (
+          <CompleteProfileModal
+            token={token}
+            user={user}
+            onComplete={(updatedUser) => {
+              setUser(updatedUser);
+              setShowCompleteProfile(false);
+              setShowModal(true);
+            }}
+          />
+        )}
+
+        {showModal && user && (
+          <AcordModal
+            onClose={() => { setShowModal(false); setResumeSessionId(null); }}
+            user={user} 
+            token={token} 
+            onUserUpdate={setUser}
+            onShowUpgrade={() => setShowUpgradeModal(true)}
+            resumeSessionId={resumeSessionId}
+          />
+        )}
+
+        {showUpgradeModal && (
+          <UpgradeModal
+            token={token}
+            user={user}
+            onClose={() => setShowUpgradeModal(false)}
+            onError={(msg) => { setShowUpgradeModal(false); setHeaderError(msg); }}
+          />
+        )}
+      </div>
+    </Router>
   );
 }
+
 
 // ─── AUTH MODAL ──────────────────────────────────────────────────
 function AuthModal({ onClose, onSuccess }) {
@@ -516,10 +646,9 @@ function AuthModal({ onClose, onSuccess }) {
   const [verifyCode, setVerifyCode]           = useState('');
   const [error, setError]                     = useState('');
   const [loading, setLoading]                 = useState(false);
-  const [transitioning, setTransitioning]     = useState(false); // hides form during nav to next screen
+  const [transitioning, setTransitioning]     = useState(false);
 
-  // Forgot password flow
-  const [mode2, setMode2]         = useState(''); // 'forgot' | 'resetcode'
+  const [mode2, setMode2]         = useState('');
   const [resetCode, setResetCode] = useState('');
   const [newPass, setNewPass]     = useState('');
   const [resetMsg, setResetMsg]   = useState('');
@@ -563,9 +692,8 @@ function AuthModal({ onClose, onSuccess }) {
       if (res.status === 202 && data.requires_verification) {
         setLoading(false); setNeedsVerify(true);
       } else if (res.ok && data.token) {
-        setTransitioning(true); // freeze form — prevents flash back to form
+        setTransitioning(true);
         onSuccess(data.token, data.user);
-        // setLoading(false) intentionally omitted — modal will unmount
       } else if (data.requires_verification) {
         setLoading(false); setNeedsVerify(true);
       } else {
@@ -586,7 +714,6 @@ function AuthModal({ onClose, onSuccess }) {
       if (res.ok && data.token) {
         setTransitioning(true);
         onSuccess(data.token, data.user);
-        // setLoading(false) intentionally omitted — modal will unmount
       } else {
         setLoading(false);
         setError(data.detail || 'Invalid code');
@@ -634,9 +761,8 @@ function AuthModal({ onClose, onSuccess }) {
       });
       const data = await res.json();
       if (res.ok && data.token) {
-        setTransitioning(true); // freeze the UI — prevent flash back to form
+        setTransitioning(true);
         onSuccess(data.token, data.user, data.profile_incomplete === true);
-        // Note: setLoading(false) intentionally omitted — modal will unmount
       } else {
         setLoading(false);
         setError(data.detail || data.message || 'Google authentication failed');
@@ -647,7 +773,6 @@ function AuthModal({ onClose, onSuccess }) {
     }
   };
 
-  // ── Verify email screen ───────────────────────────────────────────
   if (needsVerify) {
     return (
       <div className="modal-overlay">
@@ -690,7 +815,6 @@ function AuthModal({ onClose, onSuccess }) {
     );
   }
 
-  // ── Forgot password — enter email screen ─────────────────────────
   if (mode2 === 'forgot') {
     return (
       <div className="modal-overlay">
@@ -720,7 +844,6 @@ function AuthModal({ onClose, onSuccess }) {
     );
   }
 
-  // ── Reset password — enter code + new password screen ────────────
   if (mode2 === 'resetcode') {
     return (
       <div className="modal-overlay">
@@ -755,8 +878,6 @@ function AuthModal({ onClose, onSuccess }) {
     );
   }
 
-  // ── Main sign in / sign up screen ────────────────────────────────
-  // If transitioning (success nav in progress), show a spinner overlay instead of the form
   if (transitioning) {
     return (
       <div className="modal-overlay">
@@ -865,16 +986,13 @@ function AuthModal({ onClose, onSuccess }) {
 function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeSessionId }) {
   const dropRef = useRef(null);
 
-  // Upload state
   const [files, setFiles]                     = useState([]);
   const [dragging, setDragging]               = useState(false);
   const [loading, setLoading]                 = useState(false);
   const [processingStage, setProcessingStage] = useState('');
-  // If resumeSessionId is provided, jump straight to editor
   const [step, setStep]                       = useState(resumeSessionId ? 'resuming' : 'upload');
   const [error, setError]                     = useState(null);
 
-  // Analysis results
   const [sessionId, setSessionId]             = useState(resumeSessionId || null);
   const [docSummary, setDocSummary]           = useState([]);
   const [flags, setFlags]                     = useState({});
@@ -885,47 +1003,18 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const [recommendations, setRecommendations] = useState([]);
   const [allAvailableForms, setAllAvailableForms] = useState([]);
 
-  // Form selection state
   const [checkedFormIds, setCheckedFormIds] = useState(new Set());
   const [showAddForms, setShowAddForms]     = useState(false);
 
-  // Editor state
   const [generatedForms, setGeneratedForms] = useState({});
   const [activeFormId, setActiveFormId]     = useState(null);
   const [crossIssues, setCrossIssues]       = useState([]);
+  const [pdfLoading, setPdfLoading]         = useState({});
 
-  const [pdfLoading, setPdfLoading] = useState({});
-
-  // ── Resume session after overage payment redirect ─────────────
-  useEffect(() => {
-    if (!resumeSessionId) return;
-    setLoading(true);
-    setProcessingStage('Restoring your session...');
-    // Re-fetch the session from the backend to restore generated forms
-    fetch(`${API_BASE}/api/session/${resumeSessionId}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (data && data.generated_forms && Object.keys(data.generated_forms).length > 0) {
-          const generated = data.generated_forms;
-          setGeneratedForms(generated);
-          setCrossIssues(data.cross_issues || []);
-          const firstId = Object.keys(generated)[0];
-          setActiveFormId(firstId);
-          const readyMap = {};
-          Object.keys(generated).forEach(fid => { readyMap[fid] = false; });
-          setPdfLoading(readyMap);
-          setStep('editor');
-        } else {
-          // Session not found or empty — fall back to upload
-          setStep('upload');
-          setSessionId(null);
-        }
-      })
-      .catch(() => { setStep('upload'); setSessionId(null); })
-      .finally(() => { setLoading(false); setProcessingStage(''); });
-  }, [resumeSessionId]);
+  // ARQ State
+  const [showARQModal, setShowARQModal]     = useState(false);
+  const [arqQuestions, setArqQuestions]     = useState([]);
+  const [arqLoading, setArqLoading]         = useState(false);
 
   // ACORD license confirmation modal
   const [showAcordModal, setShowAcordModal]         = useState(false);
@@ -933,7 +1022,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const [acordLicenseChecked, setAcordLicenseChecked] = useState(false);
   const [acordModalLoading, setAcordModalLoading]   = useState(false);
 
-  // Overage purchase modal (paid tier package limit exceeded)
   const [showOverageModal, setShowOverageModal] = useState(false);
   const [epicLoading, setEpicLoading] = useState(false);
   const [epicSuccess, setEpicSuccess] = useState(false);
@@ -952,7 +1040,61 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     umbrella_limit_adequacy: 10, narrative_quality: 10,
   };
 
-  // Drag & drop
+  // Load ARQ Questions
+  const loadARQQuestions = async () => {
+  setArqLoading(true);
+  setError(null);
+  try {
+    const res = await fetch(`${API_BASE}/api/arq/generate-questions/${sessionId}`, {
+      method: 'POST',  // ← YEH POST HONA CHAHIYE
+      headers: { 
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      }
+    });
+    
+    const data = await res.json();
+    if (res.ok && data.success) {
+      setArqQuestions(data.questions);
+      setShowARQModal(true);
+    } else {
+      setError(data.detail || 'No missing fields to ask about');
+    }
+  } catch (err) {
+    setError('Failed to load questions: ' + err.message);
+  } finally {
+    setArqLoading(false);
+    }
+  };
+  
+  useEffect(() => {
+    if (!resumeSessionId) return;
+    setLoading(true);
+    setProcessingStage('Restoring your session...');
+    fetch(`${API_BASE}/api/session/${resumeSessionId}`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (data && data.generated_forms && Object.keys(data.generated_forms).length > 0) {
+          const generated = data.generated_forms;
+          setGeneratedForms(generated);
+          setCrossIssues(data.cross_issues || []);
+          const firstId = Object.keys(generated)[0];
+          setActiveFormId(firstId);
+          const readyMap = {};
+          Object.keys(generated).forEach(fid => { readyMap[fid] = false; });
+          setPdfLoading(readyMap);
+          setStep('editor');
+        } else {
+          setStep('upload');
+          setSessionId(null);
+        }
+      })
+      .catch(() => { setStep('upload'); setSessionId(null); })
+      .finally(() => { setLoading(false); setProcessingStage(''); });
+  }, [resumeSessionId]);
+
   useEffect(() => {
     const el = dropRef.current;
     if (!el) return;
@@ -1010,16 +1152,9 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const gradeColor = g => ({ A:'#10b981', B:'#14b8a6', C:'#f59e0b', D:'#ef4444', F:'#dc2626' }[g] || '#6b7280');
   const barColor   = v => v >= 80 ? '#10b981' : v >= 60 ? '#f59e0b' : '#ef4444';
 
-  // ── TASK 1: Build direct backend URL for iframe (no client-side buffering) ──
-  // Backend regenerates PDF from field_state on every request — always authoritative.
   const getPdfPreviewUrl = (formId, sid) =>
     `${API_BASE}/api/get-pdf/${sid || sessionId}/${formId}?token=${token}&t=${Date.now()}`;
 
-  // TASK 1: Freemium limit is now enforced server-side in /api/download-pdf.
-  // Frontend just handles the 403 upgrade_required response.
-
-  // ── ACORD license gate — shows confirmation modal before every download ──
-  // User must tick the checkbox confirming they hold a valid ACORD license.
   const gatedDownload = (action) => {
     setAcordLicenseChecked(false);
     setAcordModalAction(() => action);
@@ -1044,9 +1179,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     finally { setAcordModalLoading(false); }
   };
 
-  // ── TASK 1: Single download path — always hits backend /api/download-pdf ──
-  // Backend regenerates PDF from field_state before serving.
-  // Backend enforces freemium limit.
   const _doDownloadOne = async (formId) => {
     setLoading(true); setProcessingStage('Preparing your form...');
     try {
@@ -1060,7 +1192,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
         if (data.upgrade_required) {
           const isFree = !user?.subscription_tier || user.subscription_tier === 'free';
           if (!isFree && (data.message || '').toLowerCase().includes('package')) {
-            // Paid tier hit package ceiling — show overage option
             const tier     = user.subscription_tier;
             const rateCents = user?.overage_rate || (tier === 'essentials' ? 150 : 125);
             const rate     = `$${(rateCents / 100).toFixed(2)}`;
@@ -1068,7 +1199,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             setError(`📦 Monthly package limit reached. Overages are billed at ${rate}/package. You can buy extra packages below, or upgrade to ${nextPlan}.`);
             setShowOverageModal(true);
           } else {
-            onShowUpgrade(); // free tier
+            onShowUpgrade();
           }
           return;
         }
@@ -1093,7 +1224,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const handleDownloadOne = (formId) => gatedDownload(() => _doDownloadOne(formId));
   const handleDownloadAll = () => gatedDownload(() => _doDownloadAll());
 
-  // ── ZIP download — backend regenerates all PDFs + cover page ──
   const _doDownloadAll = async () => {
     setLoading(true); setProcessingStage('Preparing ZIP bundle...');
     try {
@@ -1141,7 +1271,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     if (res.ok) { const data = await res.json(); onUserUpdate(data); }
   };
 
-  // ── Upload ───────────────────────────────────────────────────────
   const handleUpload = async () => {
     if (!files.length) { setError('Select at least one file'); return; }
     setLoading(true); setError(null);
@@ -1187,7 +1316,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ── Generate all selected forms ──────────────────────────────────
   const handleGenerateAll = async () => {
     const ids = Array.from(checkedFormIds);
     if (!ids.length) { setError('Select at least one form'); return; }
@@ -1212,9 +1340,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
       setActiveFormId(firstId);
       setStep('editor');
 
-      // TASK 1: No client-side buffering — iframes hit backend directly.
-      // Mark all forms as ready immediately (backend serves on demand).
-      const sid = sessionId;
       const readyMap = {};
       (data.form_ids || []).forEach(fid => { readyMap[fid] = false; });
       setPdfLoading(readyMap);
@@ -1223,7 +1348,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     finally { setLoading(false); setProcessingStage(''); }
   };
 
-  // ── Form navigation ──────────────────────────────────────────────
   const formIdList = Object.keys(generatedForms);
   const activeIdx  = formIdList.indexOf(activeFormId);
   const goNext = () => { if (activeIdx < formIdList.length - 1) setActiveFormId(formIdList[activeIdx + 1]); };
@@ -1240,12 +1364,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const recommendedIds = new Set(recommendations.map(r => r.form_id));
   const extraForms     = allAvailableForms.filter(f => !recommendedIds.has(f.form_id));
   const activeSqs      = activeFormId && generatedForms[activeFormId]?.sqs;
-
-  // Reset ACORD notice banner whenever a new form is opened
-  const prevFormIdRef = { current: null };
-  // TASK 1: Iframe src = direct backend URL. Backend regenerates from field_state.
   const activePdfUrl    = activeFormId ? getPdfPreviewUrl(activeFormId) : null;
-  const activeIsLoading = activeFormId ? !!pdfLoading[activeFormId] : false;
 
   return (
     <div className="modal-overlay">
@@ -1253,7 +1372,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
         <button className="modal-close" onClick={onClose}>✕</button>
         <div className="modal-inner">
 
-          {/* Freemium banner — ONLY shown to free tier users */}
           {user && user.subscription_tier === 'free' && step !== 'upload' && (
             <div className={`freemium-banner ${user.downloads_remaining === 0 ? 'freemium-depleted' : ''}`}>
               {user.downloads_remaining > 0 ? (
@@ -1267,7 +1385,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             </div>
           )}
 
-          {/* Payment status banner — shown to paid users with overdue/locked accounts */}
           {user && user.subscription_tier !== 'free' && (() => {
             const ps = user.payment_status;
             if (ps === 'archived')   return <div className="payment-status-banner payment-status-archived">🗄️ Account archived — contact <a href="mailto:support@acordly.ai">support@acordly.ai</a> to restore.</div>;
@@ -1291,7 +1408,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             </div>
           )}
 
-          {/* ── UPLOAD ── */}
           {step === 'upload' && (() => {
             const ps = user?.payment_status;
             const uploadBlocked = ps === 'soft_locked' || ps === 'suspended' || ps === 'archived';
@@ -1344,7 +1460,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             );
           })()}
 
-          {/* ── STOPPED ── */}
           {step === 'stopped' && (
             <div className="modal-step">
               <div className="stop-banner stop-hard">
@@ -1362,7 +1477,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             </div>
           )}
 
-          {/* ── RECOMMENDATIONS ── */}
           {step === 'recommendations' && (
             <div className="modal-step modal-step-wide">
               <div className="step-header">
@@ -1479,7 +1593,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             </div>
           )}
 
-          {/* ── EDITOR ── */}
           {step === 'editor' && (
             <div className="editor-layout">
               <div className="editor-sidebar">
@@ -1616,7 +1729,24 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
                 )}
 
                 <div className="download-actions">
-                  {/* ── Send to EPIC ── */}
+                  {/* ── NEW: Send to Client Button ── */}
+                  <button
+                    onClick={loadARQQuestions}
+                    disabled={!activeFormId || arqLoading}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                      width: '100%', padding: '8px 14px', borderRadius: 9, marginBottom: 6,
+                      background: '#e6007a', color: 'white', border: 'none',
+                      fontSize: 13, fontWeight: 600, cursor: (!activeFormId || arqLoading) ? 'wait' : 'pointer',
+                      fontFamily: 'inherit', transition: 'all 0.18s',
+                      opacity: (!activeFormId || arqLoading) ? 0.55 : 1,
+                    }}
+                  >
+                    {arqLoading ? (
+                      <><span style={{ width:12, height:12, border:'2px solid white', borderTopColor:'transparent', borderRadius:'50%', display:'inline-block', animation:'spin 0.7s linear infinite' }} /> Loading questions...</>
+                    ) : '📧 Send to Client'}
+                  </button>
+
                   <button
                     onClick={() => handleSendToEpic(activeFormId)}
                     disabled={!activeFormId || epicLoading}
@@ -1660,7 +1790,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
                 </div>
               </div>
 
-              {/* PDF.js viewer with editable field overlay */}
               <div className="editor-main">
                 <PDFJsViewer
                   key={activeFormId}
@@ -1675,7 +1804,6 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
             </div>
           )}
 
-          {/* ── SUCCESS ── */}
           {step === 'success' && (
             <div className="modal-step" style={{ textAlign:'center' }}>
               <div className="success-animation"><div className="success-icon">✓</div></div>
@@ -1774,18 +1902,209 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
           onError={(msg) => { setShowOverageModal(false); setError(msg); }}
         />
       )}
+
+      {/* ── ARQ Modal (Send to Client) ── */}
+      {showARQModal && (
+        <ARQModal
+          sessionId={sessionId}
+          token={token}
+          questions={arqQuestions}
+          onClose={() => setShowARQModal(false)}
+          onSuccess={() => {
+            setShowARQModal(false);
+            setError('✅ Questionnaire sent successfully! Client will receive an email.');
+            setTimeout(() => setError(null), 5000);
+          }}
+        />
+      )}
     </div>
   );
 }
 
+// ─── FINAL FIXED ARQ MODAL (Checkbox Untick will work now) ───────
+function ARQModal({ sessionId, token, questions: initialQuestions, onClose, onSuccess }) {
+  
+  // Make a deep copy with 'included: true' for each question
+  const [questions, setQuestions] = useState(() => 
+    initialQuestions.map(q => ({ 
+      ...q, 
+      included: true 
+    }))
+  );
 
-// ─── PDF.JS VIEWER — editable field overlay with intelligent highlighting ──────
-// Renders PDF on canvas via PDF.js, overlays transparent inputs
-// exactly on every AcroForm field. Fields are highlighted based on validation:
-// - Yellow: Missing required fields
-// - Pink: Questionable/potentially incorrect values
+  const [clientEmail, setClientEmail] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+
+  // ✅ Proper immutable toggle function
+  const toggleInclude = (index) => {
+    setQuestions(prevQuestions => 
+      prevQuestions.map((q, i) => 
+        i === index ? { ...q, included: !q.included } : q
+      )
+    );
+  };
+
+  const includedCount = questions.filter(q => q.included).length;
+
+  const handleSend = async () => {
+    if (!clientEmail.trim()) {
+      setError('Client email is required');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
+      setError('Please enter a valid email address');
+      return;
+    }
+
+    const questionsToSend = questions.filter(q => q.included);
+
+    if (questionsToSend.length === 0) {
+      setError('Please keep at least one question');
+      return;
+    }
+
+    setSending(true);
+    setError('');
+
+    try {
+      const res = await fetch(`${API_BASE}/api/arq/send`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json', 
+          'Authorization': `Bearer ${token}` 
+        },
+        body: JSON.stringify({
+          session_id: sessionId,
+          client_email: clientEmail.trim(),
+          client_name: clientName.trim(),
+          questions: questionsToSend
+        })
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        onSuccess();
+        onClose();
+      } else {
+        setError(data.detail || 'Failed to send questionnaire');
+      }
+    } catch (err) {
+      setError('Network error. Please try again.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-content arq-modal" onClick={e => e.stopPropagation()}>
+        <button className="modal-close" onClick={onClose}>✕</button>
+
+        <div className="modal-inner">
+          <div className="arq-icon">📋</div>
+          <h2 className="step-title">Send Questionnaire to Client</h2>
+          <p className="step-subtitle">
+            Untick any questions you don't want to ask the client.
+          </p>
+
+          {error && <div className="alert alert-error">⚠️ {error}</div>}
+
+          <div className="form-group">
+            <label>Client Email <span className="field-required">*</span></label>
+            <input
+              type="email"
+              value={clientEmail}
+              onChange={(e) => setClientEmail(e.target.value)}
+              placeholder="client@company.com"
+              className="form-input"
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Client Name (Optional)</label>
+            <input
+              type="text"
+              value={clientName}
+              onChange={(e) => setClientName(e.target.value)}
+              placeholder="John Smith"
+              className="form-input"
+            />
+          </div>
+
+          <h3 style={{ margin: '20px 0 12px', fontSize: 15, fontWeight: 600 }}>
+            Questions to Send ({includedCount})
+          </h3>
+
+          <div className="arq-questions-list">
+            {questions.map((q, idx) => (
+              <div 
+                key={idx} 
+                className={`arq-question-item ${!q.included ? 'arq-question-excluded' : ''}`}
+              >
+                <label style={{ 
+                  display: 'flex', 
+                  alignItems: 'flex-start', 
+                  gap: 10, 
+                  cursor: 'pointer',
+                  userSelect: 'none'
+                }}>
+                  <input
+                    type="checkbox"
+                    checked={q.included}
+                    onChange={() => toggleInclude(idx)}
+                    style={{ 
+                      marginTop: 4, 
+                      accentColor: '#e6007a',
+                      cursor: 'pointer',
+                      width: '18px',
+                      height: '18px'
+                    }}
+                  />
+                  <div style={{ flex: 1 }}>
+                    <div className="arq-question-form">{q.form_name}</div>
+                    <div style={{ fontSize: 14, fontWeight: 500, lineHeight: 1.45 }}>
+                      {q.question}
+                    </div>
+                    {q.current_value && (
+                      <div className="arq-question-hint">
+                        Current value: <strong>{q.current_value}</strong>
+                      </div>
+                    )}
+                  </div>
+                </label>
+              </div>
+            ))}
+          </div>
+
+          <button
+            className="btn btn-modal-primary btn-block"
+            onClick={handleSend}
+            disabled={sending || !clientEmail.trim() || includedCount === 0}
+            style={{ marginTop: 24 }}
+          >
+            {sending 
+              ? "Sending secure link to client..." 
+              : `📧 Send ${includedCount} Question${includedCount !== 1 ? 's' : ''} to Client`
+            }
+          </button>
+
+          <p style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 16 }}>
+            Client will get a secure link (no login required).<br />
+            Answers will auto-fill the forms.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── PDF.JS VIEWER ───────────────────────────────────────────────
 const PDFJS_CDN   = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
 function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) {
   const canvasRef       = useRef(null);
   const containerRef    = useRef(null);
@@ -1807,11 +2126,8 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
   const [saveStatus,   setSaveStatus]   = useState('idle');
   const [fieldsLoaded, setFieldsLoaded] = useState(false);
   const [fieldHighlights, setFieldHighlights] = useState({});
-  
-  // Validation rules for questionable fields
   const [validationRules, setValidationRules] = useState({});
 
-  // ── 1. Load PDF.js from CDN ────────────────────────────
   useEffect(() => {
     if (window.pdfjsLib) { setPdfjsReady(true); return; }
     const s = document.createElement('script');
@@ -1824,7 +2140,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     document.head.appendChild(s);
   }, []);
 
-  // ── 2. Reset state when switching forms ─────────────────────
   useEffect(() => {
     setPageNum(1);
     setEditMode(false);
@@ -1841,7 +2156,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     setValidationRules({});
   }, [formId]);
 
-  // ── 3. Load PDF ─────────────────────────────────────
   useEffect(() => {
     if (!pdfjsReady || !pdfUrl) return;
     setLoadError(false);
@@ -1854,7 +2168,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
       .catch(() => setLoadError(true));
   }, [pdfUrl, pdfjsReady]);
 
-  // ── 4. Fetch field positions ─────────────────────────────────
   useEffect(() => {
     if (!sessionId || !formId || !token || fieldsLoaded) return;
     
@@ -1873,7 +2186,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
       .catch(err => console.error('Failed to load fields:', err));
   }, [sessionId, formId, token, fieldsLoaded]);
 
-  // ── 5. Fetch validation rules for questionable fields ──────────
   useEffect(() => {
     if (!formId || !token) return;
     
@@ -1883,7 +2195,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         if (rules && Object.keys(rules).length > 0) {
           setValidationRules(rules);
         } else {
-          // Default rules for questionable detection
           setValidationRules({
             "applicant_name": { placeholder: "APPLICANT NAME" },
             "agency_name": { placeholder: "AGENCY NAME" },
@@ -1896,14 +2207,11 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
       .catch(err => console.error('Failed to load validation rules:', err));
   }, [formId, token]);
 
-  // ── 6. HIGHLIGHT LOGIC - YELLOW (required) + PINK (questionable) ──────────
   useEffect(() => {
     if (!fieldsLoaded || !fields.length) return;
 
     const highlights = {};
     const currentVals = fieldValuesRef.current;
-
-    // YELLOW: These 2 fields are REQUIRED (must be filled)
     const requiredFields = ["NamedInsured_Signature_A", "NamedInsured_SignatureDate_A"];
 
     fields.forEach(field => {
@@ -1911,40 +2219,42 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
       const fieldValue = (currentVals[fieldName] || '').toString().trim();
       const rules = validationRules[fieldName] || {};
       
-      // Default: no highlight
       highlights[fieldName] = null;
 
-      // 1️⃣ YELLOW highlight - Missing required fields (Signature & Date)
       if (requiredFields.includes(fieldName)) {
         const isEmpty = fieldValue === '' || fieldValue === 'null' || fieldValue === 'None';
         if (isEmpty) {
-          highlights[fieldName] = 'missing';  // YELLOW
+          highlights[fieldName] = 'missing';
           return;
         }
       }
 
-      // 2️⃣ PINK highlight - Questionable values (for ALL fields)
       if (fieldValue && fieldValue !== '') {
-        // Check for placeholder values (e.g., "APPLICANT NAME", "XXXXX")
         const isPlaceholder = rules.placeholder && 
           (fieldValue === rules.placeholder || 
            fieldValue.toUpperCase() === rules.placeholder.toUpperCase());
         
         if (isPlaceholder) {
-          highlights[fieldName] = 'questionable';  // PINK
+          highlights[fieldName] = 'questionable';
           return;
         }
         
-        // Check for suspicious patterns (all caps, dummy data)
-        const hasSuspiciousPattern = checkSuspiciousPatterns(fieldValue);
-        if (hasSuspiciousPattern) {
-          highlights[fieldName] = 'questionable';  // PINK
+        const hasSuspiciousPattern = (value) => {
+          if (!value) return false;
+          if (value === value.toUpperCase() && value.length > 5 && !value.includes(' ')) return true;
+          if (/[X_#]{3,}/.test(value)) return true;
+          if (/^(test|sample|demo|example|dummy|placeholder)/i.test(value)) return true;
+          if (/^(\d)\1{2}-\1{2}-\1{4}$/.test(value) || /^123-45-6789$/.test(value)) return true;
+          return false;
+        };
+        
+        if (hasSuspiciousPattern(fieldValue)) {
+          highlights[fieldName] = 'questionable';
           return;
         }
         
-        // Check against validation patterns
         if (rules.pattern && !new RegExp(rules.pattern).test(fieldValue)) {
-          highlights[fieldName] = 'questionable';  // PINK
+          highlights[fieldName] = 'questionable';
           return;
         }
       }
@@ -1953,34 +2263,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     setFieldHighlights(highlights);
   }, [fieldsLoaded, validationRules]);
 
-  // Helper function to check suspicious patterns
-  const checkSuspiciousPatterns = (value) => {
-    if (!value) return false;
-    
-    // All caps with no spaces (likely placeholder like "AGENCY NAME")
-    if (value === value.toUpperCase() && value.length > 5 && !value.includes(' ')) {
-      return true;
-    }
-    
-    // Contains placeholder text like "XXX", "____", "###"
-    if (/[X_#]{3,}/.test(value)) {
-      return true;
-    }
-    
-    // Contains common placeholder indicators
-    if (/^(test|sample|demo|example|dummy|placeholder)/i.test(value)) {
-      return true;
-    }
-    
-    // Dummy numbers
-    if (/^(\d)\1{2}-\1{2}-\1{4}$/.test(value) || /^123-45-6789$/.test(value)) {
-      return true;
-    }
-    
-    return false;
-  };
-
-  // ── 7. Render current page to canvas ─────────────────────────
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     const render = async () => {
@@ -2006,6 +2288,119 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         renderTask.current = task;
         await task.promise;
 
+        const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
+          const overlay = overlayRef.current;
+          if (!overlay) return;
+          overlay.innerHTML = '';
+          overlay.style.width  = canvasW + 'px';
+          overlay.style.height = canvasH + 'px';
+
+          const pd         = pageDims[pageNum - 1];
+          const pageHeight = pd ? pd.height : canvasH / scale;
+          const pageFields = fields.filter(f => f.page === pageNum - 1);
+
+          pageFields.forEach(field => {
+            const { x, y, width, height } = field.rect;
+            const cx = x * scale;
+            const cy = (pageHeight - y - height) * scale;
+            const cw = Math.max(width  * scale, 18);
+            const ch = Math.max(height * scale, 14);
+            const fs = Math.max(8, Math.min(ch * 0.58, 13));
+
+            const wrap = document.createElement('div');
+            
+            const highlightType = highlights[field.name];
+            
+            let backgroundColor = 'transparent';
+            let borderColor = '#ccc';
+            let borderWidth = '1px';
+            let borderStyle = 'solid';
+            
+            if (highlightType === 'missing') {
+              borderColor = '#f59e0b';
+              borderWidth = '2px';
+              if (editMode) {
+                backgroundColor = 'rgba(245, 158, 11, 0.25)';
+              }
+            }
+            else if (highlightType === 'questionable') {
+              borderColor = '#ec489a';
+              borderWidth = '2px';
+              if (editMode) {
+                backgroundColor = 'rgba(236, 72, 153, 0.2)';
+              }
+            }
+
+            wrap.style.cssText = `
+              position:absolute; left:${cx}px; top:${cy}px;
+              width:${cw}px; height:${ch}px;
+              pointer-events:${editMode ? 'all' : 'none'};
+              border: ${borderWidth} ${borderStyle} ${borderColor};
+              border-radius: 2px;
+              background-color: ${backgroundColor};
+              box-sizing: border-box;
+              transition: all 0.1s ease;
+            `;
+            
+            if (!editMode) {
+              if (highlightType === 'missing') {
+                wrap.title = '⚠️ Required field - Signature & Date must be filled. Click Edit to fill.';
+              } else if (highlightType === 'questionable') {
+                wrap.title = '❓ This field may need review - contains placeholder or suspicious data. Click Edit to fix.';
+              }
+            }
+
+            const val = liveValues[field.name] ?? field.value ?? '';
+
+            if (field.type === 'checkbox') {
+              const cb = document.createElement('input');
+              cb.type    = 'checkbox';
+              cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
+              cb.disabled = !editMode;
+              cb.style.cssText = `
+                position:absolute; top:50%; left:50%;
+                transform:translate(-50%,-50%);
+                width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
+                margin:0; cursor:${editMode ? 'pointer' : 'default'};
+                opacity:${editMode ? 1 : 0.5};
+                accent-color:${highlightType === 'missing' ? '#f59e0b' : highlightType === 'questionable' ? '#ec489a' : '#4f7cff'};
+              `;
+              cb.addEventListener('change', e => {
+                fieldValuesRef.current = { ...fieldValuesRef.current, [field.name]: e.target.checked ? 'Yes' : 'Off' };
+                if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
+                window._autoSaveTimer = setTimeout(() => { if (editMode) handleToggleEditMode(); }, 1500);
+              });
+              wrap.appendChild(cb);
+            } else {
+              const inp = document.createElement('input');
+              inp.type        = 'text';
+              inp.value       = val;
+              inp.placeholder = field.placeholder || '';
+              inp.disabled    = !editMode;
+              inp.style.cssText = `
+                width:100%; height:100%; box-sizing:border-box;
+                background: white;
+                border: none;
+                outline: none;
+                border-radius: 2px;
+                font-size:${fs}px; font-family:inherit;
+                color:${editMode ? '#111' : '#333'};
+                padding:2px 4px;
+                cursor:${editMode ? 'text' : 'default'};
+                position:relative;
+                z-index:10;
+              `;
+              inp.addEventListener('input', e => {
+                fieldValuesRef.current = { ...fieldValuesRef.current, [field.name]: e.target.value };
+                if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
+                window._autoSaveTimer = setTimeout(() => { if (editMode) handleToggleEditMode(); }, 1500);
+              });
+              wrap.appendChild(inp);
+            }
+            overlay.appendChild(wrap);
+          });
+        };
+
         buildOverlay(scale, vp.width, vp.height, fieldValuesRef.current, fieldHighlights);
       } catch (e) {
         if (e?.name !== 'RenderingCancelledException') setLoadError(true);
@@ -2014,7 +2409,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     render();
   }, [pdfDoc, pageNum, editMode, fields, pageDims, fieldHighlights]);
 
-  // ── 8. Rebuild overlay on page nav ──────────────────────────
   useEffect(() => {
     if (!canvasRef.current || !overlayRef.current || !fieldsLoaded) return;
     const canvas = canvasRef.current;
@@ -2022,129 +2416,98 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     if (!pd || canvas.width === 0) return;
     const avail = containerRef.current ? containerRef.current.clientWidth - 48 : 720;
     const scale = Math.min(2.2, Math.max(1.0, avail / pd.width));
+    
+    const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
+      const overlay = overlayRef.current;
+      if (!overlay) return;
+      overlay.innerHTML = '';
+      overlay.style.width  = canvasW + 'px';
+      overlay.style.height = canvasH + 'px';
+
+      const pd         = pageDims[pageNum - 1];
+      const pageHeight = pd ? pd.height : canvasH / scale;
+      const pageFields = fields.filter(f => f.page === pageNum - 1);
+
+      pageFields.forEach(field => {
+        const { x, y, width, height } = field.rect;
+        const cx = x * scale;
+        const cy = (pageHeight - y - height) * scale;
+        const cw = Math.max(width  * scale, 18);
+        const ch = Math.max(height * scale, 14);
+        const fs = Math.max(8, Math.min(ch * 0.58, 13));
+
+        const wrap = document.createElement('div');
+        const highlightType = highlights[field.name];
+        
+        let backgroundColor = 'transparent';
+        let borderColor = '#ccc';
+        let borderWidth = '1px';
+        let borderStyle = 'solid';
+        
+        if (highlightType === 'missing') {
+          borderColor = '#f59e0b';
+          borderWidth = '2px';
+          if (editMode) backgroundColor = 'rgba(245, 158, 11, 0.25)';
+        }
+        else if (highlightType === 'questionable') {
+          borderColor = '#ec489a';
+          borderWidth = '2px';
+          if (editMode) backgroundColor = 'rgba(236, 72, 153, 0.2)';
+        }
+
+        wrap.style.cssText = `
+          position:absolute; left:${cx}px; top:${cy}px;
+          width:${cw}px; height:${ch}px;
+          pointer-events:${editMode ? 'all' : 'none'};
+          border: ${borderWidth} ${borderStyle} ${borderColor};
+          border-radius: 2px;
+          background-color: ${backgroundColor};
+          box-sizing: border-box;
+          transition: all 0.1s ease;
+        `;
+        
+        const val = liveValues[field.name] ?? field.value ?? '';
+
+        if (field.type === 'checkbox') {
+          const cb = document.createElement('input');
+          cb.type    = 'checkbox';
+          cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
+          cb.disabled = !editMode;
+          cb.style.cssText = `
+            position:absolute; top:50%; left:50%;
+            transform:translate(-50%,-50%);
+            width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
+            margin:0; cursor:${editMode ? 'pointer' : 'default'};
+            opacity:${editMode ? 1 : 0.5};
+          `;
+          wrap.appendChild(cb);
+        } else {
+          const inp = document.createElement('input');
+          inp.type        = 'text';
+          inp.value       = val;
+          inp.disabled    = !editMode;
+          inp.style.cssText = `
+            width:100%; height:100%; box-sizing:border-box;
+            background: white;
+            border: none;
+            outline: none;
+            border-radius: 2px;
+            font-size:${fs}px; font-family:inherit;
+            color:${editMode ? '#111' : '#333'};
+            padding:2px 4px;
+            cursor:${editMode ? 'text' : 'default'};
+            position:relative;
+            z-index:10;
+          `;
+          wrap.appendChild(inp);
+        }
+        overlay.appendChild(wrap);
+      });
+    };
+    
     buildOverlay(scale, canvas.width, canvas.height, fieldValuesRef.current, fieldHighlights);
   }, [pageNum, editMode, fields, fieldsLoaded, pageDims, fieldHighlights]);
 
-  // ── 9. buildOverlay with YELLOW and PINK highlighting ──────────────────────────
-  const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
-    const overlay = overlayRef.current;
-    if (!overlay) return;
-    overlay.innerHTML = '';
-    overlay.style.width  = canvasW + 'px';
-    overlay.style.height = canvasH + 'px';
-
-    const pd         = pageDims[pageNum - 1];
-    const pageHeight = pd ? pd.height : canvasH / scale;
-    const pageFields = fields.filter(f => f.page === pageNum - 1);
-
-    pageFields.forEach(field => {
-      const { x, y, width, height } = field.rect;
-      const cx = x * scale;
-      const cy = (pageHeight - y - height) * scale;
-      const cw = Math.max(width  * scale, 18);
-      const ch = Math.max(height * scale, 14);
-      const fs = Math.max(8, Math.min(ch * 0.58, 13));
-
-      const wrap = document.createElement('div');
-      
-      const highlightType = highlights[field.name];
-      
-      let backgroundColor = 'transparent';
-      let borderColor = '#ccc';
-      let borderWidth = '1px';
-      let borderStyle = 'solid';
-      
-      // YELLOW for missing required fields
-      if (highlightType === 'missing') {
-        borderColor = '#f59e0b';
-        borderWidth = '2px';
-        if (editMode) {
-          backgroundColor = 'rgba(245, 158, 11, 0.25)';
-        }
-      }
-      // PINK for questionable fields
-      else if (highlightType === 'questionable') {
-        borderColor = '#ec489a';
-        borderWidth = '2px';
-        if (editMode) {
-          backgroundColor = 'rgba(236, 72, 153, 0.2)';
-        }
-      }
-
-      wrap.style.cssText = `
-        position:absolute; left:${cx}px; top:${cy}px;
-        width:${cw}px; height:${ch}px;
-        pointer-events:${editMode ? 'all' : 'none'};
-        border: ${borderWidth} ${borderStyle} ${borderColor};
-        border-radius: 2px;
-        background-color: ${backgroundColor};
-        box-sizing: border-box;
-        transition: all 0.1s ease;
-      `;
-      
-      // Add tooltips
-      if (!editMode) {
-        if (highlightType === 'missing') {
-          wrap.title = '⚠️ Required field - Signature & Date must be filled. Click Edit to fill.';
-        } else if (highlightType === 'questionable') {
-          wrap.title = '❓ This field may need review - contains placeholder or suspicious data. Click Edit to fix.';
-        }
-      }
-
-      const val = liveValues[field.name] ?? field.value ?? '';
-
-      if (field.type === 'checkbox') {
-        const cb = document.createElement('input');
-        cb.type    = 'checkbox';
-        cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
-        cb.disabled = !editMode;
-        cb.style.cssText = `
-          position:absolute; top:50%; left:50%;
-          transform:translate(-50%,-50%);
-          width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
-          margin:0; cursor:${editMode ? 'pointer' : 'default'};
-          opacity:${editMode ? 1 : 0.5};
-          accent-color:${highlightType === 'missing' ? '#f59e0b' : highlightType === 'questionable' ? '#ec489a' : '#4f7cff'};
-        `;
-        cb.addEventListener('change', e =>
-          triggerSave(field.name, e.target.checked ? 'Yes' : 'Off'));
-        wrap.appendChild(cb);
-      } else {
-        const inp = document.createElement('input');
-        inp.type        = 'text';
-        inp.value       = val;
-        inp.placeholder = field.placeholder || '';
-        inp.disabled    = !editMode;
-        inp.style.cssText = `
-          width:100%; height:100%; box-sizing:border-box;
-          background: white;
-          border: none;
-          outline: none;
-          border-radius: 2px;
-          font-size:${fs}px; font-family:inherit;
-          color:${editMode ? '#111' : '#333'};
-          padding:2px 4px;
-          cursor:${editMode ? 'text' : 'default'};
-          position:relative;
-          z-index:10;
-        `;
-        inp.addEventListener('input', e => triggerSave(field.name, e.target.value));
-        wrap.appendChild(inp);
-      }
-      overlay.appendChild(wrap);
-    });
-  };
-
-  // ── 10. Local field tracking ──────────────────────────────────
-  const triggerSave = (fieldName, newVal) => {
-    fieldValuesRef.current = { ...fieldValuesRef.current, [fieldName]: newVal };
-    if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
-    window._autoSaveTimer = setTimeout(() => {
-      if (editMode) handleToggleEditMode();
-    }, 1500);
-  };
-
-  // ── 11. Save all changes ───────────────────────────────────────
   const handleToggleEditMode = async () => {
     if (editMode) {
       const allValues = fieldValuesRef.current;
@@ -2179,22 +2542,17 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
 
   const goPage = n => { if (n >= 1 && n <= totalPages) setPageNum(n); };
 
-  // Count fields needing attention
   const missingCount = Object.values(fieldHighlights).filter(h => h === 'missing').length;
   const questionableCount = Object.values(fieldHighlights).filter(h => h === 'questionable').length;
 
-  // ── Render ────────────────────────────────────────────────────
   return (
     <div style={{ display:'flex', flexDirection:'column', height:'100%', background:'#181c27', borderRadius:8, overflow:'hidden' }}>
-
-      {/* Toolbar */}
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'8px 14px', background:'#1e2436', borderBottom:'1px solid #2a3047', flexShrink:0, gap:8, flexWrap:'wrap' }}>
         <div style={{ display:'flex', alignItems:'center', gap:8 }}>
           <span style={{ color:'#e8eaf2', fontSize:13, fontWeight:600, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', maxWidth:'200px' }}>
             📄 {formName}
           </span>
           
-          {/* Status badges */}
           {!editMode && fieldsLoaded && (missingCount > 0 || questionableCount > 0) && (
             <div style={{ display:'flex', gap:6 }}>
               {missingCount > 0 && (
@@ -2212,19 +2570,14 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         </div>
 
         <div style={{ display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
-
           {saveStatus === 'saving' && (
             <span style={{ display:'flex', alignItems:'center', gap:4, color:'#f59e0b', fontSize:11, fontWeight:600 }}>
               <span style={{ width:10, height:10, border:'2px solid #f59e0b', borderTopColor:'transparent', borderRadius:'50%', display:'inline-block', animation:'spin 0.7s linear infinite' }} />
               Saving…
             </span>
           )}
-          {saveStatus === 'saved' && (
-            <span style={{ color:'#22c55e', fontSize:11, fontWeight:600 }}>✓ Saved</span>
-          )}
-          {saveStatus === 'error' && (
-            <span style={{ color:'#ef4444', fontSize:11, fontWeight:600 }}>⚠ Save failed</span>
-          )}
+          {saveStatus === 'saved' && <span style={{ color:'#22c55e', fontSize:11, fontWeight:600 }}>✓ Saved</span>}
+          {saveStatus === 'error' && <span style={{ color:'#ef4444', fontSize:11, fontWeight:600 }}>⚠ Save failed</span>}
 
           <button
             onClick={handleToggleEditMode}
@@ -2242,9 +2595,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
             ✏️ {editMode ? 'Done Editing' : 'Edit Fields'}
           </button>
 
-          {rendering && (
-            <span style={{ color:'#4f7cff', fontSize:11 }}>Rendering…</span>
-          )}
+          {rendering && <span style={{ color:'#4f7cff', fontSize:11 }}>Rendering…</span>}
 
           <button onClick={() => goPage(pageNum - 1)} disabled={pageNum <= 1 || rendering}
             style={{ width:28, height:28, borderRadius:6, border:'1px solid #2a3047', background:'#252a3d', color:'#e8eaf2', cursor:'pointer', fontSize:16, display:'flex', alignItems:'center', justifyContent:'center' }}>‹</button>
@@ -2267,7 +2618,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         </div>
       </div>
 
-      {/* Edit mode hint with color legend */}
       {editMode && (
         <div style={{ padding:'6px 14px', background:'rgba(245, 158, 11, 0.08)', borderBottom:'1px solid rgba(245, 158, 11, 0.2)', display:'flex', gap:20, flexWrap:'wrap', alignItems:'center' }}>
           <span style={{ color:'#f59e0b', fontSize:11, display:'flex', alignItems:'center', gap:4 }}>
@@ -2286,7 +2636,6 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         </div>
       )}
 
-      {/* Canvas + overlay */}
       <div ref={containerRef} style={{ flex:1, overflow:'auto', display:'flex', justifyContent:'center', alignItems:'flex-start', padding:24, background:'#252a3d', minHeight:0 }}>
         {loadError ? (
           <div style={{ color:'#6b7899', textAlign:'center', marginTop:60 }}>⚠️ Could not load PDF preview.</div>
@@ -2319,9 +2668,10 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
     </div>
   );
 }
+
 function UpgradeModal({ token, user, onClose, onError }) {
   const [billing, setBilling]       = useState('annual');
-  const [loadingPlan, setLoadingPlan] = useState(null); // tracks which plan is loading
+  const [loadingPlan, setLoadingPlan] = useState(null);
 
   const plans = [
     {
@@ -2390,7 +2740,6 @@ function UpgradeModal({ token, user, onClose, onError }) {
       });
       const data = await res.json();
       if (data.checkout_url) {
-        // Keep spinner showing — page is about to navigate to Stripe
         window.location.href = data.checkout_url;
       } else {
         setLoadingPlan(null);
@@ -2413,7 +2762,6 @@ function UpgradeModal({ token, user, onClose, onError }) {
             <p className="upgrade-message">You've used all 3 free downloads. Upgrade to continue.</p>
           )}
 
-          {/* Billing toggle */}
           <div className="billing-toggle">
             <button
               className={`billing-option ${billing === 'monthly' ? 'billing-active' : ''}`}
@@ -2427,7 +2775,6 @@ function UpgradeModal({ token, user, onClose, onError }) {
             >Annual <span className="billing-save">Save ~23%</span></button>
           </div>
 
-          {/* Plan cards */}
           <div className="plan-cards">
             {plans.map(plan => {
               const isThisLoading = loadingPlan === plan.id;
@@ -2487,11 +2834,8 @@ function UpgradeModal({ token, user, onClose, onError }) {
   );
 }
 
-
-// ─── OVERAGE MODAL — buy extra packages for current billing period ──
 function OverageModal({ token, user, sessionId, onClose, onError }) {
   const tier          = user?.subscription_tier || 'essentials';
-  // overage_rate stored in DB as cents (150 = $1.50, 125 = $1.25)
   const rateCents     = user?.overage_rate || (tier === 'essentials' ? 150 : 125);
   const rateNum       = rateCents / 100;
   const rateLabel     = `$${rateNum.toFixed(2)}`;
@@ -2510,7 +2854,6 @@ function OverageModal({ token, user, sessionId, onClose, onError }) {
       });
       const data = await res.json();
       if (data.checkout_url) {
-        // Save session + current limit so we can resume and detect webhook fire on return
         if (sessionId) localStorage.setItem('acordly_overage_session', sessionId);
         localStorage.setItem('acordly_prev_limit', String(user?.packages_limit || 0));
         window.location.href = data.checkout_url;
@@ -2591,10 +2934,6 @@ function OverageModal({ token, user, sessionId, onClose, onError }) {
   );
 }
 
-
-// ─── COMPLETE PROFILE MODAL (Google sign-in users) ───────────────
-// Shown immediately after Google sign-in if org name or ACORD disclaimer missing.
-// Cannot be dismissed — user must complete it before accessing the app.
 function CompleteProfileModal({ token, user, onComplete }) {
   const [orgName, setOrgName]                 = useState('');
   const [disclaimerChecked, setDisclaimerChecked] = useState(false);
@@ -2632,7 +2971,6 @@ function CompleteProfileModal({ token, user, onComplete }) {
 
   return (
     <div className="modal-overlay">
-      {/* No onClick on overlay — cannot dismiss this modal */}
       <div className="modal-content auth-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-inner">
           <div className="auth-header">

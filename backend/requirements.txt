@@ -1,0 +1,15 @@
+bcrypt
+fastapi
+uvicorn
+psycopg2-binary
+python-dotenv
+groq
+stripe
+pdfplumber
+pikepdf
+Pillow
+python-multipart
+google-auth
+easyocr
+boto3
+reportlab
