@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './App.css';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
-import { BrowserRouter as Router, Routes, Route, useParams } from 'react-router-dom';
+import ClientQuestionnaire from './ClientQuestionnaire';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 
 // ── Inject new CSS classes needed for v12 features ──────────────
 const _style = document.createElement('style');
@@ -161,166 +162,35 @@ async function startStripeCheckout(token, onError) {
   }
 }
 
+
+
+
 function App() {
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-      <AppContent />
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<AppContent />} />
+          <Route path="/client-questionnaire/:token" element={<ClientQuestionnaire />} />
+        </Routes>
+      </BrowserRouter>
     </GoogleOAuthProvider>
   );
 }
 
-
-// ─── FINAL FIXED CLIENT QUESTIONNAIRE (Tested Logic) ─────
-function ClientQuestionnaire() {
-  const { token } = useParams();
-  
-  const [questions, setQuestions] = useState([]);
-  const [answers, setAnswers] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState('');
-  const [clientGreeting, setClientGreeting] = useState('');
-
-  useEffect(() => {
-    if (!token) {
-      setError("Invalid link");
-      setLoading(false);
-      return;
-    }
-
-    fetch(`${API_BASE}/api/arq/client-view/${token}`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) {
-          setQuestions(data.questions || []);
-          setClientGreeting(data.client_name ? `Dear ${data.client_name},` : "Dear Client,");
-
-          const initAnswers = {};
-          (data.questions || []).forEach(q => {
-            initAnswers[q.field_name || `field_${Math.random()}`] = q.current_value || '';
-          });
-          setAnswers(initAnswers);
-        } else {
-          setError(data.message || "This link is invalid or expired.");
-        }
-        setLoading(false);
-      })
-      .catch(() => {
-        setError("Failed to load questions.");
-        setLoading(false);
-      });
-  }, [token]);
-
-  const handleAnswerChange = (field_name, value) => {
-    setAnswers(prev => ({
-      ...prev,
-      [field_name]: value
-    }));
-  };
-
-  const handleSubmit = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/arq/submit/${token}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers })
-      });
-
-      const data = await res.json();
-      if (data.success) {
-        setSubmitted(true);
-      } else {
-        setError(data.message || "Submission failed");
-      }
-    } catch (err) {
-      setError("Network error. Please try again.");
-    }
-  };
-
-  if (loading) return <div style={{ textAlign: 'center', padding: '100px' }}>Loading questions...</div>;
-  if (error) return <div style={{ textAlign: 'center', padding: '80px', color: 'red' }}>{error}</div>;
-
-  if (submitted) {
-    return (
-      <div style={{ textAlign: 'center', padding: '80px 20px' }}>
-        <h2 style={{ color: '#10b981' }}>Thank You!</h2>
-        <p>Your answers have been submitted successfully.</p>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ maxWidth: 720, margin: '40px auto', padding: '20px' }}>
-      <h1 style={{ color: '#e6007a', textAlign: 'center' }}>Insurance Information Needed</h1>
-      
-      <p style={{ fontSize: 16, lineHeight: 1.6, margin: '25px 0' }}>
-        {clientGreeting}<br /><br />
-        Your agent needs a few details. Please answer the questions below:
-      </p>
-
-      {questions.map((q, index) => {
-        const fieldKey = q.field_name || `unknown_field_${index}`;
-        return (
-          <div key={fieldKey} style={{
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: 10,
-            padding: 20,
-            marginBottom: 25
-          }}>
-            <div style={{ fontWeight: 600, marginBottom: 12, fontSize: 15 }}>
-              {q.question}
-            </div>
-            
-            <textarea
-              value={answers[fieldKey] || ''}
-              onChange={(e) => handleAnswerChange(fieldKey, e.target.value)}
-              rows={3}
-              placeholder="Type your answer here..."
-              style={{
-                width: '100%',
-                padding: 12,
-                border: '1px solid #cbd5e1',
-                borderRadius: 8,
-                fontSize: 14,
-                resize: 'vertical'
-              }}
-            />
-          </div>
-        );
-      })}
-
-      <div style={{ textAlign: 'center', marginTop: 30 }}>
-        <button 
-          onClick={handleSubmit}
-          style={{
-            background: '#e6007a',
-            color: 'white',
-            padding: '14px 40px',
-            fontSize: 16,
-            border: 'none',
-            borderRadius: 8,
-            cursor: 'pointer'
-          }}
-        >
-          Submit My Answers
-        </button>
-      </div>
-    </div>
-  );
-}
 function AppContent() {
-  const [showModal, setShowModal] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showModal, setShowModal]               = useState(false);
+  const [showAuthModal, setShowAuthModal]       = useState(false);
   const [showCompleteProfile, setShowCompleteProfile] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const [openFaq, setOpenFaq] = useState(null);
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('acordly_token'));
-  const [headerError, setHeaderError] = useState('');
-  const [authLoading, setAuthLoading] = useState(!!localStorage.getItem('acordly_token'));
-  const [resumeSessionId, setResumeSessionId] = useState(null);
+  const [signingIn, setSigningIn]               = useState(false);
+  const [openFaq, setOpenFaq]                   = useState(null);
+  const [user, setUser]                         = useState(null);
+  const [token, setToken]                       = useState(localStorage.getItem('acordly_token'));
+  const [headerError, setHeaderError]           = useState('');
+  const [authLoading, setAuthLoading]           = useState(!!localStorage.getItem('acordly_token'));
+  // Session to resume after overage Stripe redirect
+  const [resumeSessionId, setResumeSessionId]   = useState(null);
 
   const faqData = [
     { question: "What services do you offer?", answer: "AI-powered ACORD form automation. Upload any insurance document and we instantly extract, validate, and fill the right ACORD forms." },
@@ -329,7 +199,6 @@ function AppContent() {
     { question: "What's your pricing model?", answer: "Free tier: 3 submission downloads. After that, upgrade to Pro for unlimited processing with priority support." },
   ];
 
-  // All your existing useEffects (Stripe, Overage, Auth, etc.) — same rakho
   useEffect(() => {
     if (token) {
       setAuthLoading(true);
@@ -341,9 +210,9 @@ function AppContent() {
     }
   }, [token]);
 
-  // Stripe redirect handler
+  // ── Stripe redirect handler ─────────────────────────────────────
   const [upgradeChecking, setUpgradeChecking] = useState(false);
-  const [upgradeFailed, setUpgradeFailed] = useState(false);
+  const [upgradeFailed,   setUpgradeFailed]   = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -354,9 +223,9 @@ function AppContent() {
     setUpgradeChecking(true);
     setUpgradeFailed(false);
 
-    const MAX_POLL = 8;
-    const POLL_DELAY = 2000;
-    let attempts = 0;
+    const MAX_POLL    = 8;
+    const POLL_DELAY  = 2000;
+    let   attempts    = 0;
     const isPaid = (tier) => tier && tier !== 'free';
 
     const pollMe = () => {
@@ -399,15 +268,15 @@ function AppContent() {
     pollMe();
   }, []);
 
-  // Overage handler
+  // ── Overage payment return handler ─────────────────────────────
   const [overageToast, setOverageToast] = useState(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('overage_paid') !== 'true') return;
 
-    const qty = params.get('qty') || '?';
+    const qty             = params.get('qty') || '?';
     const stripeSessionId = params.get('stripe_session_id');
-    const savedSid = localStorage.getItem('acordly_overage_session');
+    const savedSid        = localStorage.getItem('acordly_overage_session');
     window.history.replaceState({}, '', '/');
     localStorage.removeItem('acordly_overage_session');
     localStorage.removeItem('acordly_prev_limit');
@@ -449,190 +318,247 @@ function AppContent() {
 
   const handleLogout = () => {
     fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } })
-      .finally(() => { 
-        localStorage.removeItem('acordly_token'); 
-        setToken(null); 
-        setUser(null); 
-      });
+      .finally(() => { localStorage.removeItem('acordly_token'); setToken(null); setUser(null); });
   };
 
   return (
-    <Router>
-      <div className="landing-container">
-        {overageToast && (
-          <div style={{
-            position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
-            background: '#10b981', color: '#fff', padding: '12px 24px', borderRadius: 10,
-            fontWeight: 600, fontSize: 14, zIndex: 9999, boxShadow: '0 4px 20px rgba(0,0,0,0.18)',
-          }}>
-            {overageToast}
+    <div className="landing-container">
+      {overageToast && (
+        <div style={{
+          position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+          background: '#10b981', color: '#fff', padding: '12px 24px', borderRadius: 10,
+          fontWeight: 600, fontSize: 14, zIndex: 9999, boxShadow: '0 4px 20px rgba(0,0,0,0.18)',
+        }}>
+          {overageToast}
+        </div>
+      )}
+      {signingIn && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.97)',
+          display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', zIndex: 9999,
+        }}>
+          <div className="loading-spinner" style={{ width: 40, height: 40, marginBottom: 16 }} />
+          <p style={{ color: '#64748b', fontSize: '15px', fontWeight: 500 }}>Signing you in...</p>
+        </div>
+      )}
+      <header className="landing-header">
+        <div className="header-left">
+          <div className="logo">acordly</div>
+          <nav className="nav">
+            <a href="#about">About</a><a href="#platform">Platform</a>
+            <a href="#pricing">Pricing</a><a href="#acord">ACORD®</a>
+          </nav>
+        </div>
+
+        {user ? (
+          <div className="user-menu">
+            <span className="user-email">{user.email}</span>
+            {upgradeChecking ? (
+              <span className="upgrade-checking">⏳ Activating plan...</span>
+            ) : upgradeFailed ? (
+              <span className="upgrade-failed" title="Payment received but activation pending. Click to retry.">
+                ⚠️ Activation pending
+                <button
+                  className="btn-retry-upgrade"
+                  onClick={() => {
+                    setUpgradeFailed(false);
+                    setUpgradeChecking(true);
+                    fetch(`${API_BASE}/api/stripe/verify-upgrade`, {
+                      method: 'POST', headers: { 'Authorization': `Bearer ${token}` }
+                    })
+                      .then(r => r.ok ? r.json() : null)
+                      .then(data => {
+                        if (data && data.subscription_tier && data.subscription_tier !== 'free') {
+                          fetch(`${API_BASE}/api/auth/me`, { headers: { 'Authorization': `Bearer ${token}` } })
+                            .then(r => r.ok ? r.json() : null)
+                            .then(me => { if (me) setUser(me); });
+                          setUpgradeChecking(false);
+                        } else {
+                          setUpgradeFailed(true);
+                          setUpgradeChecking(false);
+                        }
+                      })
+                      .catch(() => { setUpgradeFailed(true); setUpgradeChecking(false); });
+                  }}
+                >Retry</button>
+                <a href="mailto:support@acordly.ai" className="upgrade-support-link">Contact support</a>
+              </span>
+            ) : user.payment_status === 'archived' ? (
+              <span className="payment-failed-badge" style={{ background: '#1e293b', color: '#94a3b8' }}>
+                🗄️ Account archived —{' '}
+                <a href="mailto:support@acordly.ai" className="upgrade-support-link">Contact support</a>
+              </span>
+            ) : user.payment_status === 'suspended' ? (
+              <span className="payment-failed-badge" style={{ background: '#7f1d1d', color: '#fca5a5' }}>
+                🚫 Account suspended —{' '}
+                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Restore billing</a>
+              </span>
+            ) : user.payment_status === 'soft_locked' ? (
+              <span className="payment-failed-badge" style={{ background: '#78350f', color: '#fcd34d' }}>
+                🔒 Account locked — uploads disabled —{' '}
+                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Update billing</a>
+              </span>
+            ) : user.payment_status === 'failed' ? (
+              <span className="payment-failed-badge">
+                ⚠️ Payment overdue —{' '}
+                <a href="mailto:billing@acordly.ai" className="upgrade-support-link">Update billing</a>
+              </span>
+            ) : user.subscription_tier === 'free' ? (
+              <button
+                className="btn-upgrade-header"
+                onClick={() => setShowUpgradeModal(true)}
+              >
+                ⭐ Upgrade
+              </button>
+            ) : (
+              <span className="pro-badge">
+                ✅ {user.subscription_tier === 'essentials' ? 'Essentials'
+                   : user.subscription_tier === 'professional' ? 'Professional'
+                   : user.subscription_tier === 'enterprise' ? 'Enterprise'
+                   : 'Pro'}
+              </span>
+            )}
+            <button className="btn-dark" onClick={handleLogout}>Sign Out</button>
           </div>
+        ) : (
+          <button className="btn-dark" onClick={() => setShowAuthModal(true)}>Sign In</button>
         )}
+      </header>
 
-        {signingIn && (
-          <div style={{
-            position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.97)',
-            display: 'flex', flexDirection: 'column', alignItems: 'center',
-            justifyContent: 'center', zIndex: 9999,
-          }}>
-            <div className="loading-spinner" style={{ width: 40, height: 40, marginBottom: 16 }} />
-            <p style={{ color: '#64748b', fontSize: '15px', fontWeight: 500 }}>Signing you in...</p>
+      {headerError && (
+        <div className="header-error-bar">
+          ⚠️ {headerError}
+          <button onClick={() => setHeaderError('')}>✕</button>
+        </div>
+      )}
+
+      <section className="hero">
+        <h1 className="hero-h1">ACORD® made easy</h1>
+        <p className="hero-p">Commercial insurance, without the paperwork. Instantly convert any insurance documents into completed ACORD forms.</p>
+        <button className="btn-primary" onClick={handleGetStarted}>
+          {user ? 'UPLOAD DOCUMENTS' : 'GET STARTED FOR FREE'}
+        </button>
+        <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer" className="hero-link">See how it works →</a>
+      </section>
+
+      <section className="features">
+        {[
+          { img: "feature1.webp", title: "AI Infrastructure", desc: "Advanced AI processes your documents with 99% accuracy, reducing manual entry by 95%." },
+          { img: "feature2.webp", title: "User Agnostic", desc: "Works for brokers, agents, and underwriters. No training required." },
+          { img: "feature3.webp", title: "Transparent Pricing", desc: "3 free downloads. Clear pricing with no hidden fees after." },
+        ].map((f, i) => (
+          <div key={i} className="feature">
+            <img src={f.img} alt={f.title} className="feature-image" />
+            <h3 className="feature-h3">{f.title}</h3>
+            <p className="feature-p">{f.desc}</p>
           </div>
-        )}
+        ))}
+      </section>
 
-        <header className="landing-header">
-          <div className="header-left">
-            <div className="logo">acordly</div>
-            <nav className="nav">
-              <a href="#about">About</a>
-              <a href="#platform">Platform</a>
-              <a href="#pricing">Pricing</a>
-              <a href="#acord">ACORD®</a>
-            </nav>
-          </div>
+      <section className="quote">
+        <img src="quote-image.webp" alt="Quote" className="quote-image" />
+        <blockquote className="blockquote">
+          "Getting to underwriting shouldn't require retyping the same data five times in a row..."
+          <span className="blockquote-span">— Michelle Smith, Co-Founder &amp; CIO</span>
+        </blockquote>
+      </section>
 
-          {user ? (
-            <div className="user-menu">
-              <span className="user-email">{user.email}</span>
-              {/* ... your existing payment status badges and upgrade button ... */}
-              <button className="btn-dark" onClick={handleLogout}>Sign Out</button>
+      <section className="banner">
+        <h2 className="banner-h2">Innovation without compromise</h2>
+        <img src="https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1200&h=500&fit=crop" alt="Innovation" className="banner-image" />
+        <p className="banner-p">Cutting-edge technology that moves your business forward—securely, efficiently, and at scale.</p>
+      </section>
+
+      <section className="faq">
+        <div>
+          <h3 className="faq-h3">What is acordly.ai?</h3>
+          <p className="faq-p">We bridge the gap between insurance documents and carrier-ready ACORD submissions.</p>
+        </div>
+        <div className="faq-list">
+          {faqData.map((item, i) => (
+            <div key={i} className="faq-item-wrapper">
+              <div className="faq-item" onClick={() => setOpenFaq(openFaq === i ? null : i)}>
+                <span>{item.question}</span>
+                <span className={`faq-icon ${openFaq === i ? 'open' : ''}`}>+</span>
+              </div>
+              {openFaq === i && <div className="faq-answer">{item.answer}</div>}
             </div>
-          ) : (
-            <button className="btn-dark" onClick={() => setShowAuthModal(true)}>Sign In</button>
-          )}
-        </header>
+          ))}
+        </div>
+      </section>
 
-        {headerError && (
-          <div className="header-error-bar">
-            ⚠️ {headerError}
-            <button onClick={() => setHeaderError('')}>✕</button>
-          </div>
-        )}
+      <footer className="footer">
+        <div><h4 className="footer-h4">About Us</h4><p className="footer-p">123 Demo Street<br />New York, NY</p></div>
+        <div><h4 className="footer-h4">Contact Us</h4><p className="footer-p">email@example.com<br />(555) 555-5555</p></div>
+        <div>
+          <h4 className="footer-h4">Follow Us</h4>
+          <p className="footer-p">
+            <a href="https://instagram.com" target="_blank" rel="noopener noreferrer">Instagram</a><br />
+            <a href="https://twitter.com" target="_blank" rel="noopener noreferrer">Twitter</a><br />
+            <a href="https://pinterest.com" target="_blank" rel="noopener noreferrer">Pinterest</a>
+          </p>
+        </div>
+        <div>
+          <h4 className="footer-h4">Newsletter</h4>
+          <p className="footer-p">Join our mailing list for the latest insights and product updates.</p>
+          <input className="footer-input" placeholder="Email Address" />
+          <button className="footer-button">Sign Up</button>
+        </div>
+      </footer>
 
-        {/* ==================== ROUTES ==================== */}
-        <Routes>
-          {/* Main Landing Page */}
-          <Route path="/" element={
-            <>
-              <section className="hero">
-                <h1 className="hero-h1">ACORD® made easy</h1>
-                <p className="hero-p">Commercial insurance, without the paperwork. Instantly convert any insurance documents into completed ACORD forms.</p>
-                <button className="btn-primary" onClick={handleGetStarted}>
-                  {user ? 'UPLOAD DOCUMENTS' : 'GET STARTED FOR FREE'}
-                </button>
-                <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer" className="hero-link">See how it works →</a>
-              </section>
+      {showAuthModal && (
+        <AuthModal
+          onClose={() => setShowAuthModal(false)}
+          onSuccess={(tok, usr, profileIncomplete) => {
+            setToken(tok); setUser(usr);
+            localStorage.setItem('acordly_token', tok);
+            setShowAuthModal(false);
+            setSigningIn(true);
+            setTimeout(() => {
+              setSigningIn(false);
+              if (profileIncomplete) {
+                setShowCompleteProfile(true);
+              } else {
+                setShowModal(true);
+              }
+            }, 80);
+          }}
+        />
+      )}
 
-              <section className="features">
-                {[
-                  { img: "feature1.webp", title: "AI Infrastructure", desc: "Advanced AI processes your documents with 99% accuracy, reducing manual entry by 95%." },
-                  { img: "feature2.webp", title: "User Agnostic", desc: "Works for brokers, agents, and underwriters. No training required." },
-                  { img: "feature3.webp", title: "Transparent Pricing", desc: "3 free downloads. Clear pricing with no hidden fees after." },
-                ].map((f, i) => (
-                  <div key={i} className="feature">
-                    <img src={f.img} alt={f.title} className="feature-image" />
-                    <h3 className="feature-h3">{f.title}</h3>
-                    <p className="feature-p">{f.desc}</p>
-                  </div>
-                ))}
-              </section>
+      {showCompleteProfile && user && (
+        <CompleteProfileModal
+          token={token}
+          user={user}
+          onComplete={(updatedUser) => {
+            setUser(updatedUser);
+            setShowCompleteProfile(false);
+            setShowModal(true);
+          }}
+        />
+      )}
 
-              <section className="quote">
-                <img src="quote-image.webp" alt="Quote" className="quote-image" />
-                <blockquote className="blockquote">
-                  "Getting to underwriting shouldn't require retyping the same data five times in a row..."
-                  <span className="blockquote-span">— Michelle Smith, Co-Founder &amp; CIO</span>
-                </blockquote>
-              </section>
+      {showModal && user && (
+        <AcordModal
+          onClose={() => { setShowModal(false); setResumeSessionId(null); }}
+          user={user} token={token} onUserUpdate={setUser}
+          onShowUpgrade={() => setShowUpgradeModal(true)}
+          resumeSessionId={resumeSessionId}
+        />
+      )}
 
-              <section className="banner">
-                <h2 className="banner-h2">Innovation without compromise</h2>
-                <img src="https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1200&h=500&fit=crop" alt="Innovation" className="banner-image" />
-                <p className="banner-p">Cutting-edge technology that moves your business forward—securely, efficiently, and at scale.</p>
-              </section>
-
-              <section className="faq">
-                <div>
-                  <h3 className="faq-h3">What is acordly.ai?</h3>
-                  <p className="faq-p">We bridge the gap between insurance documents and carrier-ready ACORD submissions.</p>
-                </div>
-                <div className="faq-list">
-                  {faqData.map((item, i) => (
-                    <div key={i} className="faq-item-wrapper">
-                      <div className="faq-item" onClick={() => setOpenFaq(openFaq === i ? null : i)}>
-                        <span>{item.question}</span>
-                        <span className={`faq-icon ${openFaq === i ? 'open' : ''}`}>+</span>
-                      </div>
-                      {openFaq === i && <div className="faq-answer">{item.answer}</div>}
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <footer className="footer">
-                {/* your footer content */}
-              </footer>
-            </>
-          } />
-
-          {/* Client Questionnaire Route */}
-          <Route path="/client-questionnaire/:token" element={<ClientQuestionnaire />} />
-        </Routes>
-
-        {/* Modals */}
-        {showAuthModal && (
-          <AuthModal
-            onClose={() => setShowAuthModal(false)}
-            onSuccess={(tok, usr, profileIncomplete) => {
-              setToken(tok); setUser(usr);
-              localStorage.setItem('acordly_token', tok);
-              setShowAuthModal(false);
-              setSigningIn(true);
-              setTimeout(() => {
-                setSigningIn(false);
-                if (profileIncomplete) setShowCompleteProfile(true);
-                else setShowModal(true);
-              }, 80);
-            }}
-          />
-        )}
-
-        {showCompleteProfile && user && (
-          <CompleteProfileModal
-            token={token}
-            user={user}
-            onComplete={(updatedUser) => {
-              setUser(updatedUser);
-              setShowCompleteProfile(false);
-              setShowModal(true);
-            }}
-          />
-        )}
-
-        {showModal && user && (
-          <AcordModal
-            onClose={() => { setShowModal(false); setResumeSessionId(null); }}
-            user={user} 
-            token={token} 
-            onUserUpdate={setUser}
-            onShowUpgrade={() => setShowUpgradeModal(true)}
-            resumeSessionId={resumeSessionId}
-          />
-        )}
-
-        {showUpgradeModal && (
-          <UpgradeModal
-            token={token}
-            user={user}
-            onClose={() => setShowUpgradeModal(false)}
-            onError={(msg) => { setShowUpgradeModal(false); setHeaderError(msg); }}
-          />
-        )}
-      </div>
-    </Router>
+      {showUpgradeModal && (
+        <UpgradeModal
+          token={token}
+          user={user}
+          onClose={() => setShowUpgradeModal(false)}
+          onError={(msg) => { setShowUpgradeModal(false); setHeaderError(msg); }}
+        />
+      )}
+    </div>
   );
 }
-
 
 // ─── AUTH MODAL ──────────────────────────────────────────────────
 function AuthModal({ onClose, onSuccess }) {
@@ -1921,49 +1847,72 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   );
 }
 
-// ─── FINAL FIXED ARQ MODAL (Checkbox Untick will work now) ───────
-function ARQModal({ sessionId, token, questions: initialQuestions, onClose, onSuccess }) {
-  
-  // Make a deep copy with 'included: true' for each question
-  const [questions, setQuestions] = useState(() => 
-    initialQuestions.map(q => ({ 
-      ...q, 
-      included: true 
-    }))
-  );
-
+// ─── ARQ MODAL - Send Questionnaire to Client ─────────────────────
+function ARQModal({ sessionId, token, questions, onClose, onSuccess }) {
   const [clientEmail, setClientEmail] = useState('');
   const [clientName, setClientName] = useState('');
+  const [answers, setAnswers] = useState({});
+  const [selectedQuestions, setSelectedQuestions] = useState({}); // NEW: track which questions are selected
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [selectAll, setSelectAll] = useState(true); // NEW: select/deselect all
 
-  // ✅ Proper immutable toggle function
-  const toggleInclude = (index) => {
-    setQuestions(prevQuestions => 
-      prevQuestions.map((q, i) => 
-        i === index ? { ...q, included: !q.included } : q
-      )
-    );
+  useEffect(() => {
+    const initialAnswers = {};
+    const initialSelected = {};
+    questions.forEach(q => {
+      initialAnswers[q.field_name] = q.current_value || '';
+      initialSelected[q.field_name] = true; // NEW: default all selected
+    });
+    setAnswers(initialAnswers);
+    setSelectedQuestions(initialSelected);
+  }, [questions]);
+
+  const handleAnswerChange = (fieldName, value) => {
+    setAnswers(prev => ({ ...prev, [fieldName]: value }));
   };
 
-  const includedCount = questions.filter(q => q.included).length;
+  const handleToggleQuestion = (fieldName) => {
+    setSelectedQuestions(prev => ({
+      ...prev,
+      [fieldName]: !prev[fieldName]
+    }));
+  };
+
+  const handleSelectAll = () => {
+    const newSelectAll = !selectAll;
+    const updatedSelected = {};
+    questions.forEach(q => {
+      updatedSelected[q.field_name] = newSelectAll;
+    });
+    setSelectedQuestions(updatedSelected);
+    setSelectAll(newSelectAll);
+  };
 
   const handleSend = async () => {
-    if (!clientEmail.trim()) {
+    if (!clientEmail) {
       setError('Client email is required');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(clientEmail)) {
       setError('Please enter a valid email address');
       return;
     }
 
-    const questionsToSend = questions.filter(q => q.included);
-
-    if (questionsToSend.length === 0) {
-      setError('Please keep at least one question');
+    // Get only selected questions
+    const selectedQuestionsList = questions.filter(q => selectedQuestions[q.field_name]);
+    
+    if (selectedQuestionsList.length === 0) {
+      setError('Please select at least one question to send');
       return;
     }
+
+    const questionsWithAnswers = selectedQuestionsList.map(q => ({
+      ...q,
+      client_answer: answers[q.field_name] || ''
+    }));
 
     setSending(true);
     setError('');
@@ -1971,15 +1920,12 @@ function ARQModal({ sessionId, token, questions: initialQuestions, onClose, onSu
     try {
       const res = await fetch(`${API_BASE}/api/arq/send`, {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json', 
-          'Authorization': `Bearer ${token}` 
-        },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({
           session_id: sessionId,
-          client_email: clientEmail.trim(),
-          client_name: clientName.trim(),
-          questions: questionsToSend
+          client_email: clientEmail,
+          client_name: clientName,
+          questions: questionsWithAnswers
         })
       });
 
@@ -1987,113 +1933,185 @@ function ARQModal({ sessionId, token, questions: initialQuestions, onClose, onSu
 
       if (res.ok && data.success) {
         onSuccess();
-        onClose();
       } else {
         setError(data.detail || 'Failed to send questionnaire');
       }
     } catch (err) {
-      setError('Network error. Please try again.');
+      setError('Network error: ' + err.message);
     } finally {
       setSending(false);
     }
   };
 
+  const isEmailValid = clientEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail);
+  const hasSelectedQuestions = Object.values(selectedQuestions).some(v => v === true);
+  const canSend = isEmailValid && hasSelectedQuestions;
+
+  const selectedCount = Object.values(selectedQuestions).filter(v => v === true).length;
+  const totalCount = questions.length;
+
   return (
     <div className="modal-overlay">
       <div className="modal-content arq-modal" onClick={e => e.stopPropagation()}>
         <button className="modal-close" onClick={onClose}>✕</button>
-
         <div className="modal-inner">
-          <div className="arq-icon">📋</div>
+          <div className="arq-icon">📧</div>
           <h2 className="step-title">Send Questionnaire to Client</h2>
           <p className="step-subtitle">
-            Untick any questions you don't want to ask the client.
+            Select which questions to ask your client. Their responses will automatically populate the forms.
           </p>
 
-          {error && <div className="alert alert-error">⚠️ {error}</div>}
+          {error && (
+            <div className="alert alert-error" style={{ marginBottom: 16 }}>
+              ⚠️ {error}
+            </div>
+          )}
 
-          <div className="form-group">
+          {/* Email Field - Required */}
+          <div className="form-group" style={{ marginBottom: 20 }}>
             <label>Client Email <span className="field-required">*</span></label>
             <input
               type="email"
               value={clientEmail}
-              onChange={(e) => setClientEmail(e.target.value)}
-              placeholder="client@company.com"
+              onChange={e => setClientEmail(e.target.value)}
+              placeholder="client@theircompany.com"
               className="form-input"
+              style={{ fontSize: 14, padding: '10px 12px' }}
             />
+            <small>The questionnaire link will be sent to this email</small>
           </div>
 
-          <div className="form-group">
+          {/* Client Name - Optional */}
+          <div className="form-group" style={{ marginBottom: 20 }}>
             <label>Client Name (Optional)</label>
             <input
               type="text"
               value={clientName}
-              onChange={(e) => setClientName(e.target.value)}
+              onChange={e => setClientName(e.target.value)}
               placeholder="John Smith"
               className="form-input"
+              style={{ fontSize: 14, padding: '10px 12px' }}
             />
+            <small>Personalize the email invitation</small>
           </div>
 
-          <h3 style={{ margin: '20px 0 12px', fontSize: 15, fontWeight: 600 }}>
-            Questions to Send ({includedCount})
-          </h3>
-
-          <div className="arq-questions-list">
-            {questions.map((q, idx) => (
-              <div 
-                key={idx} 
-                className={`arq-question-item ${!q.included ? 'arq-question-excluded' : ''}`}
-              >
-                <label style={{ 
-                  display: 'flex', 
-                  alignItems: 'flex-start', 
-                  gap: 10, 
+          {/* Questions Section */}
+          <div style={{ 
+            borderTop: '1px solid #e2e8f0', 
+            paddingTop: 20,
+            marginTop: 10
+          }}>
+            <div style={{ 
+              display: 'flex', 
+              justifyContent: 'space-between', 
+              alignItems: 'center',
+              marginBottom: 16
+            }}>
+              <h3 style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>
+                Questions ({selectedCount}/{totalCount} selected)
+              </h3>
+              <button
+                onClick={handleSelectAll}
+                style={{
+                  background: 'none',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 6,
+                  padding: '4px 12px',
+                  fontSize: 12,
                   cursor: 'pointer',
-                  userSelect: 'none'
-                }}>
-                  <input
-                    type="checkbox"
-                    checked={q.included}
-                    onChange={() => toggleInclude(idx)}
-                    style={{ 
-                      marginTop: 4, 
-                      accentColor: '#e6007a',
-                      cursor: 'pointer',
-                      width: '18px',
-                      height: '18px'
-                    }}
-                  />
-                  <div style={{ flex: 1 }}>
-                    <div className="arq-question-form">{q.form_name}</div>
-                    <div style={{ fontSize: 14, fontWeight: 500, lineHeight: 1.45 }}>
-                      {q.question}
+                  color: '#4f7cff',
+                  fontWeight: 500
+                }}
+              >
+                {selectAll ? 'Deselect All' : 'Select All'}
+              </button>
+            </div>
+            
+            <div className="arq-questions-list">
+              {questions.map((q, idx) => (
+                <div 
+                  key={idx} 
+                  className={`arq-question-item ${!selectedQuestions[q.field_name] ? 'arq-question-excluded' : ''}`}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                    {/* Checkbox for selecting/unselecting this question */}
+                    <input
+                      type="checkbox"
+                      checked={selectedQuestions[q.field_name]}
+                      onChange={() => handleToggleQuestion(q.field_name)}
+                      style={{
+                        marginTop: 2,
+                        width: 18,
+                        height: 18,
+                        cursor: 'pointer',
+                        accentColor: '#e6007a'
+                      }}
+                    />
+                    <div style={{ flex: 1 }}>
+                      <div className="arq-question-form">{q.form_name}</div>
+                      <label style={{ 
+                        display: 'block', 
+                        fontWeight: 600, 
+                        marginBottom: 8, 
+                        fontSize: 14,
+                        color: selectedQuestions[q.field_name] ? '#0f172a' : '#94a3b8'
+                      }}>
+                        {q.question}
+                      </label>
+                      <textarea
+                        value={answers[q.field_name] || ''}
+                        onChange={e => handleAnswerChange(q.field_name, e.target.value)}
+                        placeholder="Type your answer here..."
+                        className="arq-question-text"
+                        rows={2}
+                        style={{
+                          opacity: selectedQuestions[q.field_name] ? 1 : 0.6,
+                          background: selectedQuestions[q.field_name] ? '#fff' : '#f8fafc'
+                        }}
+                        disabled={!selectedQuestions[q.field_name]}
+                      />
+                      {q.current_value && (
+                        <div className="arq-question-hint">
+                          Current value: {q.current_value}
+                        </div>
+                      )}
                     </div>
-                    {q.current_value && (
-                      <div className="arq-question-hint">
-                        Current value: <strong>{q.current_value}</strong>
-                      </div>
-                    )}
                   </div>
-                </label>
-              </div>
-            ))}
+                </div>
+              ))}
+            </div>
           </div>
 
+          {/* Send Button - Disabled until email is filled AND at least one question selected */}
           <button
             className="btn btn-modal-primary btn-block"
             onClick={handleSend}
-            disabled={sending || !clientEmail.trim() || includedCount === 0}
-            style={{ marginTop: 24 }}
+            disabled={!canSend || sending}
+            style={{ 
+              marginTop: 20,
+              opacity: (!canSend || sending) ? 0.6 : 1,
+              cursor: (!canSend || sending) ? 'not-allowed' : 'pointer'
+            }}
           >
-            {sending 
-              ? "Sending secure link to client..." 
-              : `📧 Send ${includedCount} Question${includedCount !== 1 ? 's' : ''} to Client`
-            }
+            {sending ? (
+              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                <span style={{ width: 14, height: 14, border: '2px solid white', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
+                Sending...
+              </span>
+            ) : (
+              `📧 Send ${selectedCount} Question${selectedCount !== 1 ? 's' : ''} to Client`
+            )}
           </button>
 
-          <p style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 16 }}>
-            Client will get a secure link (no login required).<br />
-            Answers will auto-fill the forms.
+          {!hasSelectedQuestions && clientEmail && (
+            <p style={{ fontSize: 11, color: '#f59e0b', textAlign: 'center', marginTop: 12 }}>
+              ⚠️ Please select at least one question to send
+            </p>
+          )}
+
+          <p style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 16 }}>
+            The client will receive an email with a secure link to answer the selected questions.
+            Their answers will automatically populate your forms when submitted.
           </p>
         </div>
       </div>

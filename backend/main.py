@@ -108,11 +108,11 @@ def get_db():
     conn = psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
     return conn
 
+
 def init_db():
     conn = get_db()
-    cur = conn.cursor()
+    cur  = conn.cursor()
 
-    # ── USERS TABLE ─────────────────────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id                            TEXT PRIMARY KEY,
@@ -145,7 +145,7 @@ def init_db():
         )
     """)
 
-    # Safe migration — add new columns if they don't exist
+    # Safe migration — add new columns to existing users table if not present
     for col, definition in [
         ("organization_name",            "TEXT"),
         ("acord_disclaimer_accepted",    "INTEGER DEFAULT 0"),
@@ -167,7 +167,6 @@ def init_db():
         except Exception:
             conn.rollback()  # column already exists — ignore
 
-    # ── SESSIONS & PROCESSING TABLES ────────────────────────────
     cur.execute("""
         CREATE TABLE IF NOT EXISTS sessions (
             id         TEXT PRIMARY KEY,
@@ -178,6 +177,8 @@ def init_db():
         )
     """)
 
+    # Processing sessions — persisted in DB instead of in-memory dict
+    # pdf_bytes stored separately (binary) to avoid huge JSONB payloads
     cur.execute("""
         CREATE TABLE IF NOT EXISTS processing_sessions (
             id         TEXT PRIMARY KEY,
@@ -188,6 +189,7 @@ def init_db():
         )
     """)
 
+    # Store pdf_bytes per form separately (binary, not in JSONB)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS session_pdf_bytes (
             session_id TEXT NOT NULL,
@@ -198,7 +200,7 @@ def init_db():
         )
     """)
 
-    # ── PENDING SIGNUPS ─────────────────────────────────────────
+    # Pending signups — stored here until email verified, then moved to users table
     cur.execute("""
         CREATE TABLE IF NOT EXISTS pending_signups (
             id                            TEXT PRIMARY KEY,
@@ -214,7 +216,7 @@ def init_db():
         )
     """)
 
-    # ── ACORD AUDIT LOG ─────────────────────────────────────────
+    # ACORD compliance audit log — keep detailed records for audits up to 3x/year
     cur.execute("""
         CREATE TABLE IF NOT EXISTS acord_audit_log (
             id                      TEXT PRIMARY KEY,
@@ -231,29 +233,12 @@ def init_db():
         )
     """)
 
-    # ── ARQ TABLES (Applicant Remediation Questionnaire) ────────
-    # Single clean table - no duplication
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS arq_sessions (
-            id              TEXT PRIMARY KEY,
-            session_id      TEXT NOT NULL,
-            user_id         TEXT NOT NULL,
-            token           TEXT UNIQUE NOT NULL,
-            email           TEXT NOT NULL,
-            status          TEXT DEFAULT 'pending',   -- pending | submitted
-            questions       JSONB NOT NULL,           -- list of questions
-            answers         JSONB,                     -- client responses
-            expires_at      TEXT NOT NULL,
-            submitted_at    TEXT,
-            created_at      TEXT NOT NULL
-        )
-    """)
-
     conn.commit()
     cur.close()
     conn.close()
+    logger.info("✅ PostgreSQL database initialized")
 
-    logger.info("✅ PostgreSQL database initialized with ARQ support")
+
 try:
     init_db()
 except Exception as e:
@@ -4529,6 +4514,7 @@ async def submit_arq_answers(
     token: str,
     request: Request
 ):
+    """Client submits answers - automatically fills PDFs"""
     body = await request.json()
     answers = body.get("answers", {})
     
@@ -4545,12 +4531,73 @@ async def submit_arq_answers(
     
     arq = dict(row)
     
+    # Check expiry
     if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
         raise HTTPException(410, "Questionnaire has expired")
     
+    # Check if already submitted
     if arq['status'] == 'submitted':
         raise HTTPException(400, "Already submitted")
     
+    # Parse stored questions
+    stored_questions = json.loads(arq['questions']) if isinstance(arq['questions'], str) else arq['questions']
+    
+    # Map answers to field names
+    field_updates = {}
+    for q in stored_questions:
+        field_name = q.get("field_name")
+        answer = answers.get(field_name, "")
+        if answer and str(answer).strip() not in ("", "null", "None"):
+            field_updates[field_name] = str(answer).strip()
+    
+    # UPDATE PDF SESSION WITH ANSWERS
+    if field_updates:
+        # Get the processing session
+        proc_session = get_processing_session(arq['session_id'])
+        generated_forms = proc_session.get("generated_forms", {})
+        
+        # Update each form that contains these fields
+        for field_name, answer in field_updates.items():
+            for form_id, form_data in generated_forms.items():
+                # Check if field exists in this form
+                if field_name in form_data.get("mapped", {}):
+                    # Get current field_state or initialize with mapped values
+                    current_state = form_data.get("field_state", form_data.get("mapped", {}))
+                    current_state[field_name] = answer
+                    
+                    # Update confidence to "filled"
+                    confidence = form_data.get("confidence", {})
+                    confidence[field_name] = "filled"
+                    
+                    # Update form data
+                    generated_forms[form_id]["field_state"] = current_state
+                    generated_forms[form_id]["confidence"] = confidence
+                    generated_forms[form_id]["_pdf_cache_hash"] = None  # Invalidate cache
+                    
+                    # Recalculate SQS for this form
+                    if form_data.get("schema"):
+                        new_sqs = calculate_sqs(
+                            facts=proc_session.get("facts", {}),
+                            flags=proc_session.get("flags", {}),
+                            mapped_data=current_state,
+                            form_schema=form_data.get("schema", {}),
+                            selected_form_ids=proc_session.get("selected_form_ids", []),
+                            hard_stops=proc_session.get("hard_stops", []),
+                            soft_stops=proc_session.get("soft_stops", []),
+                            tier2_score=proc_session.get("tier2_score", 50),
+                            form_id=form_id,
+                            schema_size=len(form_data.get("schema", {})),
+                            fields_mapped=sum(1 for v in current_state.values() 
+                                              if v is not None and str(v).strip() not in ("", "null", "None"))
+                        )
+                        generated_forms[form_id]["sqs"] = new_sqs
+                    
+                    logger.info(f"Updated field {field_name} in form {form_id} with answer: {answer[:50]}")
+        
+        # Save updated session
+        upd_processing_session(arq['session_id'], {"generated_forms": generated_forms})
+    
+    # Mark ARQ session as submitted
     now = datetime.now(timezone.utc).isoformat()
     cur.execute("""
         UPDATE arq_sessions 
@@ -4559,30 +4606,24 @@ async def submit_arq_answers(
     """, (json.dumps(answers), now, arq['id']))
     conn.commit()
     
-    questions_list = json.loads(arq['questions']) if isinstance(arq['questions'], str) else arq['questions']
-    
-    field_updates = {}
-    for q in questions_list:
-        field_name = q.get("field_name")
-        answer = answers.get(field_name, "")
-        if answer and answer.strip():
-            field_updates[field_name] = answer.strip()
-    
-    if field_updates:
-        await _apply_answers_to_session(arq['session_id'], field_updates, {})
-    
     cur.close()
     conn.close()
     
+    # Optional: Notify the producer that answers were submitted
+    # You can add email notification here
+    
     return {
         "success": True,
-        "message": "Thank you! Your answers have been submitted.",
+        "message": "Thank you! Your answers have been submitted and the forms have been updated.",
         "fields_updated": len(field_updates)
     }
 
-
 @app.get("/api/arq/client-view/{token}")
 async def get_arq_client_view(token: str):
+    """
+    Client ko dikhane wala questionnaire page
+    Returns questions with their answers (empty for client to fill)
+    """
     conn = get_db()
     cur = conn.cursor()
     cur.execute("SELECT * FROM arq_sessions WHERE token = %s", (token,))
@@ -4595,36 +4636,43 @@ async def get_arq_client_view(token: str):
     
     arq = dict(row)
     
+    # Check expiry
     if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
-        return {
+        return JSONResponse({
             "success": False,
             "error": "expired",
             "message": "This questionnaire link has expired."
-        }
+        }, status_code=410)
     
+    # Check if already submitted
     if arq['status'] == 'submitted':
-        return {
+        return JSONResponse({
             "success": False,
             "error": "already_submitted",
             "message": "You have already submitted answers for this questionnaire."
-        }
+        }, status_code=400)
     
+    # Parse questions from stored JSON
     questions = json.loads(arq['questions']) if isinstance(arq['questions'], str) else arq['questions']
     
+    # Format for client view
     client_questions = []
     for q in questions:
         client_questions.append({
-            "id": q.get("field_name"),
+            "field_name": q.get("field_name"),
             "question": q.get("question"),
-            "form_name": q.get("form_name")
+            "form_name": q.get("form_name"),
+            "field_type": q.get("field_type", "text"),
+            "current_value": "",  # Empty for client to fill
+            "placeholder": q.get("placeholder", "")
         })
     
     return {
         "success": True,
         "questions": client_questions,
-        "expires_at": arq['expires_at']
+        "expires_at": arq['expires_at'],
+        "client_name": arq.get('email', '').split('@')[0]  # Optional: for personalization
     }
-
 # ============================================================
 # ARQ ENDPOINTS - Send to Client Feature
 # ============================================================
@@ -4940,120 +4988,4 @@ async def generate_arq_questions_final(
         "success": True, 
         "questions": questions,
         "total_missing": len(missing_fields)
-    }
-
-@app.post("/api/arq/generate")
-async def generate_arq(request: Request, user=Depends(get_current_user)):
-    body = await request.json()
-    session_id = body.get("session_id")
-
-    if not session_id:
-        raise HTTPException(400, "session_id required")
-
-    session = get_processing_session(session_id)
-
-    # 🔥 IMPORTANT: yaha adjust karna hai based on your data
-    missing_fields = session.get("missing_fields") or session.get("sqs") or {}
-
-    if not missing_fields:
-        raise HTTPException(400, "No missing fields found")
-
-    questions = []
-
-    for field_key, meta in missing_fields.items():
-        # fallback handling
-        label = (
-            meta.get("label")
-            or meta.get("field_label")
-            or field_key.replace("_", " ").title()
-        )
-
-        question = f"Please provide {label}"
-
-        questions.append({
-            "field_key": field_key,
-            "question": question,
-            "form_ids": meta.get("forms", [])
-        })
-
-    # ── Create ARQ Session ─────────────────────
-    arq_id = str(uuid.uuid4())
-    token  = secrets.token_urlsafe(32)
-    expires = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
-
-    conn = get_db(); cur = conn.cursor()
-
-    cur.execute("""
-        INSERT INTO arq_sessions (id, session_id, user_id, token, expires_at, created_at)
-        VALUES (%s,%s,%s,%s,%s,%s)
-    """, (
-        arq_id,
-        session_id,
-        user["id"],
-        token,
-        expires,
-        datetime.now(timezone.utc).isoformat()
-    ))
-
-    # ── Save Questions ─────────────────────────
-    for q in questions:
-        cur.execute("""
-            INSERT INTO arq_questions (id, arq_id, field_key, question, form_ids, created_at)
-            VALUES (%s,%s,%s,%s,%s,%s)
-        """, (
-            str(uuid.uuid4()),
-            arq_id,
-            q["field_key"],
-            q["question"],
-            json.dumps(q["form_ids"]),
-            datetime.now(timezone.utc).isoformat()
-        ))
-
-    conn.commit()
-    cur.close(); conn.close()
-
-    return {
-        "success": True,
-        "arq_id": arq_id,
-        "link": f"http://localhost:5173/arq/{token}",
-        "questions_count": len(questions)
-    }
-
-
-@app.get("/api/arq/client-view/{token}")
-async def get_arq_client_view(token: str):
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM arq_sessions WHERE token = %s", (token,))
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
-
-    if not row:
-        raise HTTPException(404, "Questionnaire not found")
-
-    arq = dict(row)
-
-    # Check expiry
-    if datetime.fromisoformat(arq['expires_at']) < datetime.now(timezone.utc):
-        return {
-            "success": False,
-            "error": "expired",
-            "message": "This questionnaire link has expired."
-        }
-
-    if arq['status'] == 'submitted':
-        return {
-            "success": False,
-            "error": "already_submitted",
-            "message": "You have already submitted your answers."
-        }
-
-    questions = arq['questions'] if isinstance(arq['questions'], list) else json.loads(arq['questions'])
-
-    return {
-        "success": True,
-        "questions": questions,
-        "client_name": arq.get('email', '').split('@')[0],  # simple name
-        "expires_at": arq['expires_at']
     }
