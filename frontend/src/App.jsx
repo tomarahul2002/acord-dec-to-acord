@@ -952,6 +952,9 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const [epicLoading, setEpicLoading] = useState(false);
   const [epicSuccess, setEpicSuccess] = useState(false);
 
+  const [pdfRefreshKey, setPdfRefreshKey] = useState(0);
+  const pollIntervalRef = useRef(null);
+
   const SQS_LABELS = {
     structural_completeness: 'Structural Completeness',
     exposure_consistency:    'Exposure Consistency',
@@ -1054,6 +1057,34 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     setPdfLoading({}); setEpicLoading(false); setEpicSuccess(false);
   };
 
+  // YAHAN SE ADD KARO
+  const refreshGeneratedForms = async () => {
+    if (!sessionId) return;
+    
+    try {
+      const res = await fetch(`${API_BASE}/api/session/${sessionId}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      
+      if (data && data.generated_forms) {
+        setGeneratedForms(data.generated_forms);
+        setCrossIssues(data.cross_issues || []);
+        
+        // Force PDFJsViewer to remount = fresh PDF load from backend
+        setPdfRefreshKey(prev => prev + 1);
+        
+        setError('✅ Forms updated with client answers!');
+        setTimeout(() => setError(null), 3000);
+      }
+    } catch (err) {
+      console.error('Failed to refresh session:', err);
+      setError('Failed to refresh forms.');
+      setTimeout(() => setError(null), 3000);
+    }
+  };
+
+
   const handleSendToEpic = async (formId) => {
     if (!formId || !sessionId) return;
     setEpicLoading(true); setEpicSuccess(false);
@@ -1079,7 +1110,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const barColor   = v => v >= 80 ? '#10b981' : v >= 60 ? '#f59e0b' : '#ef4444';
 
   const getPdfPreviewUrl = (formId, sid) =>
-    `${API_BASE}/api/get-pdf/${sid || sessionId}/${formId}?token=${token}&t=${Date.now()}`;
+  `${API_BASE}/api/get-pdf/${sid || sessionId}/${formId}?token=${token}&t=${Date.now()}-${pdfRefreshKey}`;
 
   const gatedDownload = (action) => {
     setAcordLicenseChecked(false);
@@ -1673,6 +1704,19 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
                     ) : '📧 Send to Client'}
                   </button>
 
+         
+                <button
+                  onClick={refreshGeneratedForms}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                    width: '100%', padding: '8px 14px', borderRadius: 9, marginBottom: 6,
+                    background: '#f1f5f9', color: '#475569', border: '1px solid #e2e8f0',
+                    fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+                  }}
+                >
+                  🔄 Refresh Forms
+                </button>
+
                   <button
                     onClick={() => handleSendToEpic(activeFormId)}
                     disabled={!activeFormId || epicLoading}
@@ -1718,7 +1762,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
 
               <div className="editor-main">
                 <PDFJsViewer
-                  key={activeFormId}
+                  key={`${activeFormId}-${pdfRefreshKey}`}
                   pdfUrl={activePdfUrl}
                   formName={activeFormId ? (generatedForms[activeFormId]?.form_name || activeFormId) : ''}
                   onFormNav={{ goPrev, goNext, activeIdx, total: formIdList.length }}
@@ -1838,6 +1882,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
           onClose={() => setShowARQModal(false)}
           onSuccess={() => {
             setShowARQModal(false);
+            refreshGeneratedForms();
             setError('✅ Questionnaire sent successfully! Client will receive an email.');
             setTimeout(() => setError(null), 5000);
           }}

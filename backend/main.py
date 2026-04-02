@@ -4573,6 +4573,7 @@ async def submit_arq_answers(
                     generated_forms[form_id]["field_state"] = current_state
                     generated_forms[form_id]["confidence"] = confidence
                     generated_forms[form_id]["_pdf_cache_hash"] = None  # Invalidate cache
+                    generated_forms[form_id]["pdf_bytes"] = None  # ADD THIS LINE
                     
                     # Recalculate SQS for this form
                     if form_data.get("schema"):
