@@ -4609,7 +4609,85 @@ async def submit_arq_answers(
     
     cur.close()
     conn.close()
+    try:
+    # Producer ki info fetch karo
+        prod_conn = get_db()
+        prod_cur = prod_conn.cursor()
+        prod_cur.execute("SELECT email, full_name FROM users WHERE id = %s", (arq['user_id'],))
+        producer = prod_cur.fetchone()
+        prod_cur.close()
+        prod_conn.close()
     
+        if producer:
+            producer = dict(producer)
+            producer_email = producer['email']
+            producer_name = producer.get('full_name', 'Producer')
+            client_email = arq['email']
+            session_id = arq['session_id']
+            
+            # Frontend URL — producer directly PDF preview page pe jaaye
+            frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+            # Session resume link — overage redirect jaisi hi logic
+            resume_link = f"{frontend_url}/?resume_session={session_id}"
+            
+            # Fields jo fill hue
+            filled_fields_list = "\n".join([
+                f"• {k}: {v}" 
+                for k, v in field_updates.items()
+            ]) or "No fields updated"
+            
+            subject = f"✅ Client has submitted the questionnaire — {client_email}"
+            
+            body_txt = f"""Hi {producer_name},
+
+Great news! Your client ({client_email}) has submitted their insurance questionnaire.
+
+Fields Updated:
+{filled_fields_list}
+
+Click the link below to review the updated forms:
+{resume_link}
+
+— Acordly Team"""
+
+        body_html = f"""
+<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+  <div style="background:#0f172a;padding:20px 24px;border-radius:12px 12px 0 0;">
+    <h2 style="color:#e6007a;margin:0;font-size:22px;">acordly</h2>
+  </div>
+  <div style="background:#fff;border:1px solid #e2e8f0;border-top:none;padding:28px 24px;border-radius:0 0 12px 12px;">
+    <h3 style="color:#0f172a;margin-top:0;">✅ Client Questionnaire Submitted</h3>
+    <p style="color:#475569;">Hi {producer_name},</p>
+    <p style="color:#475569;">
+      Your client <strong>{client_email}</strong> has submitted 
+      their insurance questionnaire. The following fields have been 
+      automatically populated in your forms:
+    </p>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:20px 0;">
+      <p style="margin:0 0 8px;font-weight:600;color:#0f172a;font-size:13px;">Fields Updated:</p>
+      {"".join([f'<p style="margin:4px 0;font-size:13px;color:#475569;">✓ <strong>{k}</strong>: {v}</p>' for k, v in field_updates.items()])}
+    </div>
+    <div style="text-align:center;margin:28px 0 16px;">
+      <a href="{resume_link}" 
+         style="background:#e6007a;color:#fff;padding:14px 32px;
+                text-decoration:none;border-radius:8px;font-weight:700;
+                font-size:15px;display:inline-block;">
+        Review Updated Forms →
+      </a>
+    </div>
+    <p style="color:#94a3b8;font-size:12px;text-align:center;margin-top:24px;">
+      Acordly · AI-powered ACORD form automation
+    </p>
+  </div>
+</div>"""
+
+        _send_generic_email(producer_email, subject, body_txt, body_html)
+        logger.info(f"Producer notification sent to {producer_email} for session {session_id}")
+        
+    except Exception as ex:
+        logger.error(f"Producer notification failed: {ex}")
+    # Email fail hone se submit fail nahi hona chahiye
+    # ============================================================
     # Optional: Notify the producer that answers were submitted
     # You can add email notification here
     

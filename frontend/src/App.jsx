@@ -246,6 +246,7 @@ function AppContent() {
         .catch(() => { if (attempts < MAX_POLL) setTimeout(pollMe, POLL_DELAY); else tryVerifyFallback(); });
     };
 
+
     const tryVerifyFallback = () => {
       fetch(`${API_BASE}/api/stripe/verify-upgrade`, {
         method: 'POST', headers: { 'Authorization': `Bearer ${token}` }
@@ -313,6 +314,17 @@ function AppContent() {
         if (savedSid) { setResumeSessionId(savedSid); setShowModal(true); }
       });
   }, []);
+
+  // ── Producer notification resume handler ──────────────────────
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const resumeSid = params.get('resume_session');
+    if (!resumeSid) return;
+    window.history.replaceState({}, '', '/');
+    if (!token) return;
+    setResumeSessionId(resumeSid);
+    setShowModal(true);
+  }, [token]);
 
   const handleGetStarted = () => user ? setShowModal(true) : setShowAuthModal(true);
 
@@ -953,6 +965,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const [epicSuccess, setEpicSuccess] = useState(false);
 
   const [pdfRefreshKey, setPdfRefreshKey] = useState(0);
+  const [clientFilledFields, setClientFilledFields] = useState({});
   const pollIntervalRef = useRef(null);
 
   const SQS_LABELS = {
@@ -1060,25 +1073,46 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   // YAHAN SE ADD KARO
   const refreshGeneratedForms = async () => {
     if (!sessionId) return;
-    
     try {
       const res = await fetch(`${API_BASE}/api/session/${sessionId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
-      
       if (data && data.generated_forms) {
+        
+        // *** Client-filled fields detect karo ***
+        const newClientFilledFields = {};
+        Object.keys(data.generated_forms).forEach(fid => {
+          const newForm = data.generated_forms[fid];
+          const oldForm = generatedForms[fid];
+          if (!oldForm) return;
+          
+          const oldState = oldForm.field_state || oldForm.mapped || {};
+          const newState = newForm.field_state || newForm.mapped || {};
+          
+          newClientFilledFields[fid] = [];
+          Object.keys(newState).forEach(fieldName => {
+            const oldVal = oldState[fieldName];
+            const newVal = newState[fieldName];
+            // Value nahi thi pehle, ab hai → client ne fill kiya
+            const wasEmpty = !oldVal || String(oldVal).trim() === '' || 
+                            String(oldVal) === 'null' || String(oldVal) === 'None';
+            const nowFilled = newVal && String(newVal).trim() !== '' && 
+                            String(newVal) !== 'null' && String(newVal) !== 'None';
+            if (wasEmpty && nowFilled) {
+              newClientFilledFields[fid].push(fieldName);
+            }
+          });
+        });
+        
+        setClientFilledFields(newClientFilledFields);  // ← new state
         setGeneratedForms(data.generated_forms);
         setCrossIssues(data.cross_issues || []);
-        
-        // Force PDFJsViewer to remount = fresh PDF load from backend
         setPdfRefreshKey(prev => prev + 1);
-        
         setError('✅ Forms updated with client answers!');
         setTimeout(() => setError(null), 3000);
       }
     } catch (err) {
-      console.error('Failed to refresh session:', err);
       setError('Failed to refresh forms.');
       setTimeout(() => setError(null), 3000);
     }
@@ -1769,6 +1803,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
                   sessionId={sessionId}
                   formId={activeFormId}
                   token={token}
+                  clientFilledFields={clientFilledFields[activeFormId] || []}
                 />
               </div>
             </div>
@@ -2168,7 +2203,7 @@ function ARQModal({ sessionId, token, questions, onClose, onSuccess }) {
 const PDFJS_CDN   = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) {
+function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, clientFilledFields = [] }) {
   const canvasRef       = useRef(null);
   const containerRef    = useRef(null);
   const renderTask      = useRef(null);
@@ -2378,8 +2413,16 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
             let borderColor = '#ccc';
             let borderWidth = '1px';
             let borderStyle = 'solid';
-            
-            if (highlightType === 'missing') {
+
+            // Client-filled fields — GREEN highlight (highest priority)
+            const isClientFilled = clientFilledFields.includes(field.name);
+
+            if (isClientFilled) {
+              borderColor = '#10b981';   // Green
+              borderWidth = '2px';
+              backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green bg
+            }
+            else if (highlightType === 'missing') {
               borderColor = '#f59e0b';
               borderWidth = '2px';
               if (editMode) {
@@ -2506,16 +2549,28 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
         let borderColor = '#ccc';
         let borderWidth = '1px';
         let borderStyle = 'solid';
-        
-        if (highlightType === 'missing') {
+
+        // Client-filled fields — GREEN highlight (highest priority)
+        const isClientFilled = clientFilledFields.includes(field.name);
+
+        if (isClientFilled) {
+          borderColor = '#10b981';   // Green
+          borderWidth = '2px';
+          backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green bg
+        }
+        else if (highlightType === 'missing') {
           borderColor = '#f59e0b';
           borderWidth = '2px';
-          if (editMode) backgroundColor = 'rgba(245, 158, 11, 0.25)';
+          if (editMode) {
+            backgroundColor = 'rgba(245, 158, 11, 0.25)';
+          }
         }
         else if (highlightType === 'questionable') {
           borderColor = '#ec489a';
           borderWidth = '2px';
-          if (editMode) backgroundColor = 'rgba(236, 72, 153, 0.2)';
+          if (editMode) {
+            backgroundColor = 'rgba(236, 72, 153, 0.2)';
+          }
         }
 
         wrap.style.cssText = `
@@ -2626,6 +2681,16 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token }) 
               {questionableCount > 0 && (
                 <span style={{ background:'rgba(236, 72, 153, 0.15)', color:'#ec489a', fontSize:11, padding:'2px 8px', borderRadius:12, border:'1px solid #ec489a', fontWeight:500 }}>
                   ❓ {questionableCount} field{questionableCount !== 1 ? 's' : ''} to review
+                </span>
+              )}
+              {clientFilledFields.length > 0 && (
+                <span style={{ 
+                  background: 'rgba(16, 185, 129, 0.15)', 
+                  color: '#10b981', fontSize: 11, 
+                  padding: '2px 8px', borderRadius: 12, 
+                  border: '1px solid #10b981', fontWeight: 500 
+                }}>
+                  ✅ {clientFilledFields.length} field{clientFilledFields.length !== 1 ? 's' : ''} filled by client
                 </span>
               )}
             </div>
