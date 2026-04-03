@@ -2183,171 +2183,167 @@ function ARQModal({ sessionId, token, questions, onClose, onSuccess }) {
   const totalCount = questions.length;
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-content arq-modal" onClick={e => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose}>✕</button>
-        <div className="modal-inner">
-          <div className="arq-icon">📧</div>
-          <h2 className="step-title">Send Questionnaire to Client</h2>
-          <p className="step-subtitle">
-            Select which questions to ask your client. Their responses will automatically populate the forms.
-          </p>
+  <div className="modal-overlay">
+    <div className="modal-content arq-modal" onClick={e => e.stopPropagation()}>
+      <button className="modal-close" onClick={onClose}>✕</button>
+      <div className="modal-inner">
+        <div className="arq-icon">📧</div>
+        <h2 className="step-title">Send Questionnaire to Client</h2>
+        <p className="step-subtitle">
+          Select which questions to ask your client. Their responses will automatically populate the forms.
+        </p>
 
-          {error && (
-            <div className="alert alert-error" style={{ marginBottom: 16 }}>
-              ⚠️ {error}
-            </div>
-          )}
-
-          {/* Email Field - Required */}
-          <div className="form-group" style={{ marginBottom: 20 }}>
-            <label>Client Email <span className="field-required">*</span></label>
-            <input
-              type="email"
-              value={clientEmail}
-              onChange={e => setClientEmail(e.target.value)}
-              placeholder="client@theircompany.com"
-              className="form-input"
-              style={{ fontSize: 14, padding: '10px 12px' }}
-            />
-            <small>The questionnaire link will be sent to this email</small>
+        {error && (
+          <div className="alert alert-error" style={{ marginBottom: 16 }}>
+            ⚠️ {error}
           </div>
+        )}
 
-          {/* Client Name - Optional */}
-          <div className="form-group" style={{ marginBottom: 20 }}>
-            <label>Client Name (Optional)</label>
-            <input
-              type="text"
-              value={clientName}
-              onChange={e => setClientName(e.target.value)}
-              placeholder="John Smith"
-              className="form-input"
-              style={{ fontSize: 14, padding: '10px 12px' }}
-            />
-            <small>Personalize the email invitation</small>
-          </div>
-
-          {/* Questions Section */}
-          <div style={{ 
-            borderTop: '1px solid #e2e8f0', 
-            paddingTop: 20,
-            marginTop: 10
-          }}>
-            <div style={{ 
-              display: 'flex', 
-              justifyContent: 'space-between', 
-              alignItems: 'center',
-              marginBottom: 16
-            }}>
-              <h3 style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>
-                Questions ({selectedCount}/{totalCount} selected)
-              </h3>
-              <button
-                onClick={handleSelectAll}
-                style={{
-                  background: 'none',
-                  border: '1px solid #e2e8f0',
-                  borderRadius: 6,
-                  padding: '4px 12px',
-                  fontSize: 12,
-                  cursor: 'pointer',
-                  color: '#4f7cff',
-                  fontWeight: 500
-                }}
-              >
-                {selectAll ? 'Deselect All' : 'Select All'}
-              </button>
-            </div>
-            
-            <div className="arq-questions-list">
-              {questions.map((q, idx) => (
-                <div 
-                  key={idx} 
-                  className={`arq-question-item ${!selectedQuestions[q.field_name] ? 'arq-question-excluded' : ''}`}
-                >
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                    {/* Checkbox for selecting/unselecting this question */}
-                    <input
-                      type="checkbox"
-                      checked={selectedQuestions[q.field_name]}
-                      onChange={() => handleToggleQuestion(q.field_name)}
-                      style={{
-                        marginTop: 2,
-                        width: 18,
-                        height: 18,
-                        cursor: 'pointer',
-                        accentColor: '#e6007a'
-                      }}
-                    />
-                    <div style={{ flex: 1 }}>
-                      <div className="arq-question-form">{q.form_name}</div>
-                      <label style={{ 
-                        display: 'block', 
-                        fontWeight: 600, 
-                        marginBottom: 8, 
-                        fontSize: 14,
-                        color: selectedQuestions[q.field_name] ? '#0f172a' : '#94a3b8'
-                      }}>
-                        {q.question}
-                      </label>
-                      <textarea
-                        value={answers[q.field_name] || ''}
-                        onChange={e => handleAnswerChange(q.field_name, e.target.value)}
-                        placeholder="Type your answer here..."
-                        className="arq-question-text"
-                        rows={2}
-                        style={{
-                          opacity: selectedQuestions[q.field_name] ? 1 : 0.6,
-                          background: selectedQuestions[q.field_name] ? '#fff' : '#f8fafc'
-                        }}
-                        disabled={!selectedQuestions[q.field_name]}
-                      />
-                      {q.current_value && (
-                        <div className="arq-question-hint">
-                          Current value: {q.current_value}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Send Button - Disabled until email is filled AND at least one question selected */}
-          <button
-            className="btn btn-modal-primary btn-block"
-            onClick={handleSend}
-            disabled={!canSend || sending}
-            style={{ 
-              marginTop: 20,
-              opacity: (!canSend || sending) ? 0.6 : 1,
-              cursor: (!canSend || sending) ? 'not-allowed' : 'pointer'
-            }}
-          >
-            {sending ? (
-              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                <span style={{ width: 14, height: 14, border: '2px solid white', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
-                Sending...
-              </span>
-            ) : (
-              `📧 Send ${selectedCount} Question${selectedCount !== 1 ? 's' : ''} to Client`
-            )}
-          </button>
-
-          {!hasSelectedQuestions && clientEmail && (
-            <p style={{ fontSize: 11, color: '#f59e0b', textAlign: 'center', marginTop: 12 }}>
-              ⚠️ Please select at least one question to send
-            </p>
-          )}
-
-          <p style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 16 }}>
-            The client will receive an email with a secure link to answer the selected questions.
-            Their answers will automatically populate your forms when submitted.
-          </p>
+        {/* Email Field - Required */}
+        <div className="form-group" style={{ marginBottom: 20 }}>
+          <label>Client Email <span className="field-required">*</span></label>
+          <input
+            type="email"
+            value={clientEmail}
+            onChange={e => setClientEmail(e.target.value)}
+            placeholder="client@theircompany.com"
+            className="form-input"
+            style={{ fontSize: 14, padding: '10px 12px' }}
+          />
+          <small>The questionnaire link will be sent to this email</small>
         </div>
+
+        {/* Client Name - Optional */}
+        <div className="form-group" style={{ marginBottom: 20 }}>
+          <label>Client Name (Optional)</label>
+          <input
+            type="text"
+            value={clientName}
+            onChange={e => setClientName(e.target.value)}
+            placeholder="John Smith"
+            className="form-input"
+            style={{ fontSize: 14, padding: '10px 12px' }}
+          />
+          <small>Personalize the email invitation</small>
+        </div>
+
+        {/* Questions Section - NO ANSWER FIELDS */}
+        <div style={{ 
+          borderTop: '1px solid #e2e8f0', 
+          paddingTop: 20,
+          marginTop: 10
+        }}>
+          <div style={{ 
+            display: 'flex', 
+            justifyContent: 'space-between', 
+            alignItems: 'center',
+            marginBottom: 16
+          }}>
+            <h3 style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>
+              Questions ({selectedCount}/{totalCount} selected)
+            </h3>
+            <button
+              onClick={handleSelectAll}
+              style={{
+                background: 'none',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+                padding: '4px 12px',
+                fontSize: 12,
+                cursor: 'pointer',
+                color: '#4f7cff',
+                fontWeight: 500
+              }}
+            >
+              {selectAll ? 'Deselect All' : 'Select All'}
+            </button>
+          </div>
+          
+          {/* ✅ UPDATED: Questions list without answer fields */}
+        <div className="arq-questions-list">
+          {questions.map((q, idx) => (
+            <div 
+              key={idx} 
+              className={`arq-question-item ${!selectedQuestions[q.field_name] ? 'arq-question-excluded' : ''}`}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={selectedQuestions[q.field_name]}
+                  onChange={() => handleToggleQuestion(q.field_name)}
+                  style={{
+                    marginTop: 2,
+                    width: 18,
+                    height: 18,
+                    cursor: 'pointer',
+                    accentColor: '#e6007a'
+                  }}
+                />
+                <div style={{ flex: 1 }}>
+                  {/* ✅ Show multiple form names instead of single form */}
+                  <div className="arq-question-form">
+                    ACORD: {q.forms}
+                  </div>
+                  <label style={{ 
+                    display: 'block', 
+                    fontWeight: 600, 
+                    marginBottom: 8, 
+                    fontSize: 14,
+                    color: selectedQuestions[q.field_name] ? '#0f172a' : '#94a3b8'
+                  }}>
+                    {q.question}
+                  </label>
+                  
+                  {/* No textarea for producer - they only select questions */}
+                  
+                  {q.current_value && (
+                    <div className="arq-question-hint">
+                      Current value: {q.current_value}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+
+        </div>
+
+        {/* Send Button */}
+        <button
+          className="btn btn-modal-primary btn-block"
+          onClick={handleSend}
+          disabled={!isEmailValid || !hasSelectedQuestions || sending}
+          style={{ 
+            marginTop: 20,
+            opacity: (!isEmailValid || !hasSelectedQuestions || sending) ? 0.6 : 1,
+            cursor: (!isEmailValid || !hasSelectedQuestions || sending) ? 'not-allowed' : 'pointer'
+          }}
+        >
+          {sending ? (
+            <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <span style={{ width: 14, height: 14, border: '2px solid white', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
+              Sending...
+            </span>
+          ) : (
+            `📧 Send ${selectedCount} Question${selectedCount !== 1 ? 's' : ''} to Client`
+          )}
+        </button>
+
+        {!hasSelectedQuestions && clientEmail && (
+          <p style={{ fontSize: 11, color: '#f59e0b', textAlign: 'center', marginTop: 12 }}>
+            ⚠️ Please select at least one question to send
+          </p>
+        )}
+
+        <p style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 16 }}>
+          The client will receive an email with a secure link to answer the selected questions.
+          Their answers will automatically populate your forms when submitted.
+        </p>
       </div>
     </div>
+  </div>
   );
 }
 

@@ -4384,71 +4384,6 @@ async def _apply_answers_to_session(session_id: str, answers: dict, form_mapping
     logger.info(f"Applied answers to session {session_id}")
 
 
-@app.get("/api/arq/generate-questions/{session_id}")
-async def generate_arq_questions(
-    session_id: str,
-    current_user: dict = Depends(get_current_user)
-):
-    proc_session = get_processing_session(session_id)
-    generated_forms = proc_session.get("generated_forms", {})
-    
-    if not generated_forms:
-        raise HTTPException(400, "No forms generated yet")
-    
-    missing_fields = []
-    
-    for form_id, form_data in generated_forms.items():
-        confidence = form_data.get("confidence", {})
-        field_state = form_data.get("field_state", form_data.get("mapped", {}))
-        
-        for field_name, conf_status in confidence.items():
-            current_value = field_state.get(field_name, "")
-            is_empty = not current_value or str(current_value).strip() in ("", "null", "None")
-            
-            if is_empty or conf_status == "low_confidence":
-                missing_fields.append({
-                    "field_name": field_name,
-                    "form_name": form_data.get("form_name", form_id),
-                    "field_label": field_name.replace("_", " ").replace("/", " "),
-                    "current_value": current_value,
-                    "confidence": conf_status
-                })
-    
-    if not missing_fields:
-        raise HTTPException(400, "No missing fields found! All information is complete.")
-    
-    # Generate simple questions
-    questions = []
-    for f in missing_fields:
-        label = f["field_label"].lower()
-        if "name" in label:
-            question = f"What is the {label}?"
-        elif "date" in label:
-            question = f"What is the {label}? (MM/DD/YYYY)"
-        elif "address" in label:
-            question = f"What is the full {label} (street, city, state, ZIP)?"
-        elif "phone" in label:
-            question = f"What is the {label} number?"
-        elif "email" in label:
-            question = f"What is the {label} address?"
-        else:
-            question = f"Please provide the {label}."
-        
-        questions.append({
-            "field_name": f["field_name"],
-            "form_name": f["form_name"],
-            "field_label": f["field_label"],
-            "question": question,
-            "current_value": f["current_value"],
-            "confidence": f["confidence"]
-        })
-    
-    return {
-        "success": True,
-        "questions": questions,
-        "total_missing": len(missing_fields)
-    }
-
 
 @app.post("/api/arq/send")
 async def send_arq_to_client(
@@ -4486,26 +4421,60 @@ async def send_arq_to_client(
     frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
     client_link = f"{frontend_url}/client-questionnaire/{token}"
     
-    # Send email to client
-    subject = f"Insurance Information Needed from {current_user.get('full_name', 'Your agent')}"
+    # ✅ Get producer name
+    producer_full_name = current_user.get('full_name', 'Your agent')
+    producer_first_name = producer_full_name.split()[0] if producer_full_name else 'Your agent'
+    
+    # ✅ Get client first name
+    client_first_name = client_name.split()[0] if client_name else 'there'
+    
+    # ✅ New Subject Line
+    subject = f"Insurance Information Request from {producer_first_name}"
+    
+    # ✅ New Email Body (clean, no "..." button issue)
     body_html = f"""
     <div style="font-family:Arial,sans-serif;max-width:500px;margin:0 auto;padding:20px;">
-        <h2 style="color:#e6007a;">Insurance Information Needed</h2>
-        <p>Dear {client_name or 'Customer'},</p>
-        <p>Your agent needs a few details to complete your insurance application.</p>
-        <p>Please click the button below to answer some simple questions (takes 2-3 minutes).</p>
-        
-        <div style="text-align:center;margin:25px 0;">
-            <a href="{client_link}" style="background:#e6007a;color:white;padding:10px 25px;text-decoration:none;border-radius:6px;">
-                Answer Questions →
-            </a>
+        <div style="background:#0f172a;padding:20px;border-radius:12px 12px 0 0;">
+            <h2 style="color:#e6007a;margin:0;">acordly</h2>
         </div>
-        
-        <p style="color:#666;font-size:12px;">This link expires in 7 days.</p>
+        <div style="background:#fff;border:1px solid #e2e8f0;border-top:none;padding:28px;border-radius:0 0 12px 12px;">
+            <p style="font-size:16px;color:#0f172a;margin:0 0 16px 0;">Hi {client_first_name},</p>
+            <p style="color:#475569;margin:0 0 24px 0;line-height:1.5;">
+                {producer_full_name} needs your help with a few details to complete your commercial insurance application. 
+                Please click the button below to answer some simple questions. This will only take a couple of minutes.
+            </p>
+            <div style="text-align:center;margin:28px 0;">
+                <a href="{client_link}" 
+                   style="background:#e6007a;color:#fff;padding:12px 28px;
+                          text-decoration:none;border-radius:8px;font-weight:600;
+                          font-size:15px;display:inline-block;">
+                    Answer Questions →
+                </a>
+            </div>
+            <p style="color:#94a3b8;font-size:12px;margin-top:20px;">
+                This link expires in 7 days.
+            </p>
+        </div>
+        <p style="text-align:center;color:#94a3b8;font-size:11px;margin-top:16px;">
+            Powered by acordly.ai
+        </p>
     </div>
     """
     
-    _send_generic_email(client_email, subject, f"Please visit: {client_link}", body_html)
+    # ✅ Plain text version
+    body_txt = f"""Hi {client_first_name},
+
+{producer_full_name} needs your help with a few details to complete your commercial insurance application. 
+Please click the link below to answer some simple questions. This will only take a couple of minutes.
+
+{client_link}
+
+This link expires in 7 days.
+
+— acordly.ai
+"""
+    
+    _send_generic_email(client_email, subject, body_txt, body_html)
     
     return {
         "success": True,
@@ -4633,7 +4602,7 @@ async def submit_arq_answers(
             # Frontend URL — producer directly PDF preview page pe jaaye
             frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
             # Session resume link — overage redirect jaisi hi logic
-            resume_link = f"{frontend_url}/#resume={session_id}"
+            resume_link = f"{frontend_url}/?resume_session={session_id}"
             
             # Fields jo fill hue
             filled_fields_list = "\n".join([
@@ -4765,20 +4734,21 @@ async def generate_arq_questions(
     session_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Generate questions for missing fields only - with proper field types"""
+    """Generate grouped questions for missing fields across all forms"""
     proc_session = get_processing_session(session_id)
     generated_forms = proc_session.get("generated_forms", {})
     
     if not generated_forms:
         raise HTTPException(400, "No forms generated yet")
     
-    # Collect ONLY missing/empty fields
-    missing_fields = []
+    # Collect missing fields from ALL forms
+    all_missing_fields = []
     
     for form_id, form_data in generated_forms.items():
         confidence = form_data.get("confidence", {})
         field_state = form_data.get("field_state", form_data.get("mapped", {}))
         schema = form_data.get("schema", {})
+        form_name = form_data.get("form_name", form_id)
         
         for field_name, conf_status in confidence.items():
             current_value = field_state.get(field_name, "")
@@ -4787,15 +4757,13 @@ async def generate_arq_questions(
             if is_empty:
                 # Get field type from schema
                 field_info = schema.get(field_name, {})
-                field_type = "text"  # default
+                field_type = "text"
                 if isinstance(field_info, dict):
                     ft = field_info.get("ft", "")
                     if "/Btn" in ft:
                         field_type = "checkbox"
                     elif "/Ch" in ft:
                         field_type = "dropdown"
-                    else:
-                        field_type = "text"
                 
                 # Get friendly label
                 friendly_label = ""
@@ -4806,69 +4774,103 @@ async def generate_arq_questions(
                     friendly_label = field_name.replace("_", " ").replace("/", " ").title()
                     friendly_label = friendly_label.replace("Named Insured ", "").replace("Producer ", "")
                 
-                missing_fields.append({
+                all_missing_fields.append({
                     "field_name": field_name,
-                    "form_name": form_data.get("form_name", form_id),
+                    "form_name": form_name,
                     "field_label": friendly_label,
                     "field_type": field_type,
                     "current_value": current_value
                 })
     
-    if not missing_fields:
+    if not all_missing_fields:
         raise HTTPException(400, "No missing fields found! All information is complete.")
     
-    # Generate questions based on field type
+    # ✅ GROUP BY field_name (same field across multiple forms)
+    grouped_fields = {}
+    for field in all_missing_fields:
+        field_name = field["field_name"]
+        if field_name not in grouped_fields:
+            grouped_fields[field_name] = {
+                "field_name": field_name,
+                "field_label": field["field_label"],
+                "field_type": field["field_type"],
+                "forms": [],
+                "current_value": field["current_value"]
+            }
+        # Add form name to list (avoid duplicates)
+        if field["form_name"] not in grouped_fields[field_name]["forms"]:
+            grouped_fields[field_name]["forms"].append(field["form_name"])
+    
+    # Generate questions for each UNIQUE field
     questions = []
-    for f in missing_fields:
-        label = f["field_label"]
-        field_type = f["field_type"]
+    for field_name, field_data in grouped_fields.items():
+        label = field_data["field_label"]
+        field_type = field_data["field_type"]
+        forms_list = field_data["forms"]
         
+        # Format form names: "ACORD 125, 126, 140"
+        form_names_display = ", ".join(forms_list)
+        
+        # Generate question based on field type
         if field_type == "checkbox":
             question = f"Does your business have {label.lower()}? (Yes/No)"
             input_type = "checkbox"
-        elif field_type == "dropdown":
-            question = f"Please select the {label.lower()}:"
-            input_type = "dropdown"
         else:
-            # Text field - create user-friendly question
             label_lower = label.lower()
-            if "name" in label_lower:
-                question = f"What is the {label_lower}?"
-            elif "date" in label_lower:
-                question = f"What is the {label_lower}? (MM/DD/YYYY)"
-            elif "address" in label_lower:
-                question = f"What is the full {label_lower}?"
-            elif "phone" in label_lower:
-                question = f"What is the {label_lower} number?"
-            elif "email" in label_lower:
-                question = f"What is the {label_lower} address?"
-            elif "fein" in label_lower or "tax" in label_lower:
-                question = f"What is your Federal Tax ID (FEIN)?"
-            elif "revenue" in label_lower:
-                question = f"What is your annual revenue? (in USD)"
-            elif "payroll" in label_lower:
-                question = f"What is your annual payroll? (in USD)"
-            elif "signature" in label_lower:
-                question = f"Please provide your full name as signature:"
+            
+            # Clean the label
+            import re
+            clean_label = label_lower
+            clean_label = re.sub(r'enter\s+text[:\s]*', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'please\s+provide\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'please\s+enter\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'enter\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'provide\s+the\s+', '', clean_label, flags=re.IGNORECASE)
+            clean_label = re.sub(r'\s*\([^)]*\)\s*', ' ', clean_label)
+            clean_label = re.sub(r'\s+', ' ', clean_label).strip()
+            
+            if not clean_label or len(clean_label) < 3:
+                clean_label = label_lower
+            
+            # Generate question
+            if "name" in clean_label:
+                question = f"What is the {clean_label}?"
+            elif "date" in clean_label:
+                question = f"What is the {clean_label}? (MM/DD/YYYY)"
+            elif "address" in clean_label:
+                question = f"What is the full {clean_label}?"
+            elif "phone" in clean_label:
+                question = f"What is the {clean_label} number?"
+            elif "email" in clean_label:
+                question = f"What is the {clean_label} address?"
+            elif "fein" in clean_label or "tax" in clean_label:
+                question = "What is your Federal Tax ID (FEIN)?"
+            elif "revenue" in clean_label:
+                question = "What is your annual revenue? (in USD)"
+            elif "payroll" in clean_label:
+                question = "What is your annual payroll? (in USD)"
+            elif "signature" in clean_label:
+                question = "Please provide your full name as signature:"
             else:
-                question = f"Please provide the {label_lower}:"
+                clean_label = clean_label[0].upper() + clean_label[1:] if len(clean_label) > 1 else clean_label
+                question = f"Please provide the {clean_label}:"
             input_type = "text"
         
         questions.append({
-            "field_name": f["field_name"],
-            "form_name": f["form_name"],
-            "field_label": f["field_label"],
+            "field_name": field_name,
+            "forms": form_names_display,  # ✅ Multiple forms
+            "field_label": field_data["field_label"],
             "question": question,
             "field_type": input_type,
-            "current_value": f["current_value"]
+            "current_value": field_data["current_value"]
         })
     
     return {
         "success": True, 
         "questions": questions,
-        "total_missing": len(missing_fields)
+        "total_missing": len(all_missing_fields),
+        "unique_questions": len(questions)
     }
-
 @app.post("/api/arq/send")
 async def send_arq_to_client(request: Request, current_user: dict = Depends(get_current_user)):
     """Send questionnaire to client"""
@@ -4908,168 +4910,111 @@ async def send_arq_to_client(request: Request, current_user: dict = Depends(get_
 # ARQ ENDPOINTS - Send to Client Feature (FINAL)
 # ============================================================
 
-@app.api_route("/api/arq/generate-questions/{session_id}", methods=["GET", "POST"])
-async def generate_arq_questions_final(
-    session_id: str,
-    current_user: dict = Depends(get_current_user)
-):
-    """Generate questions for missing fields only - with proper field types"""
-    proc_session = get_processing_session(session_id)
-    generated_forms = proc_session.get("generated_forms", {})
+@app.post("/api/arq/send-auto-reminders")
+async def send_auto_reminders():
+    """
+    Auto reminder endpoint - Call this daily via cron job
+    """
+    conn = get_db()
+    cur = conn.cursor()
     
-    if not generated_forms:
-        raise HTTPException(400, "No forms generated yet")
+    now = datetime.now(timezone.utc)
     
-    # Collect ONLY missing/empty fields
-    missing_fields = []
+    # Find sessions that are:
+    # 1. Status = 'pending' (client ne answer nahi kiya)
+    # 2. Created at least 3 days ago
+    # 3. Reminder count < 2 (max 2 reminders)
+    cur.execute("""
+        SELECT * FROM arq_sessions 
+        WHERE status = 'pending' 
+        AND created_at::timestamp < NOW() - INTERVAL '3 days'
+        AND reminder_count < 2
+    """, (now.isoformat(),))
     
-    for form_id, form_data in generated_forms.items():
-        confidence = form_data.get("confidence", {})
-        field_state = form_data.get("field_state", form_data.get("mapped", {}))
-        schema = form_data.get("schema", {})
+    rows = cur.fetchall()
+    reminders_sent = 0
+    
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    
+    for row in rows:
+        arq = dict(row)
         
-        for field_name, conf_status in confidence.items():
-            current_value = field_state.get(field_name, "")
-            is_empty = not current_value or str(current_value).strip() in ("", "null", "None")
-            
-            if is_empty:
-                # Get field type from schema
-                field_info = schema.get(field_name, {})
-                field_type = "text"
-                if isinstance(field_info, dict):
-                    ft = field_info.get("ft", "")
-                    if "/Btn" in ft:
-                        field_type = "checkbox"
-                    elif "/Ch" in ft:
-                        field_type = "dropdown"
-                    else:
-                        field_type = "text"
-                
-                # Get friendly label
-                friendly_label = ""
-                if isinstance(field_info, dict):
-                    friendly_label = field_info.get("tu", "") or field_info.get("T", "")
-                
-                if not friendly_label:
-                    friendly_label = field_name.replace("_", " ").replace("/", " ").title()
-                    friendly_label = friendly_label.replace("Named Insured ", "").replace("Producer ", "")
-                
-                missing_fields.append({
-                    "field_name": field_name,
-                    "form_name": form_data.get("form_name", form_id),
-                    "field_label": friendly_label,
-                    "field_type": field_type,
-                    "current_value": current_value
-                })
-    
-    if not missing_fields:
-        raise HTTPException(400, "No missing fields found! All information is complete.")
-    
-    # Generate questions based on field type
-    questions = []
-    for f in missing_fields:
-        label = f["field_label"]
-        field_type = f["field_type"]
+        # Get producer info
+        prod_conn = get_db()
+        prod_cur = prod_conn.cursor()
+        prod_cur.execute("SELECT full_name FROM users WHERE id = %s", (arq['user_id'],))
+        producer = prod_cur.fetchone()
+        prod_cur.close()
+        prod_conn.close()
         
-        if field_type == "checkbox":
-            question = f"Does your business have {label.lower()}? (Yes/No)"
-            input_type = "checkbox"
-        elif field_type == "dropdown":
-            question = f"Please select the {label.lower()}:"
-            input_type = "dropdown"
-        else:
-            label_lower = label.lower()
-            
-            import re
-            
-            # Clean the label - remove all instruction text
-            clean_label = label_lower
-            
-            # Remove "enter text" and similar phrases
-            clean_label = re.sub(r'enter\s+text[:\s]*', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'enter\s+[a-z]\s+for\s+[a-z]+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'please\s+provide\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'please\s+enter\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'enter\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'provide\s+the\s+', '', clean_label, flags=re.IGNORECASE)
-            
-            # Remove parentheses and brackets content
-            clean_label = re.sub(r'\s*\([^)]*\)\s*', ' ', clean_label)
-            clean_label = re.sub(r'\s*\[[^\]]*\]\s*', ' ', clean_label)
-            
-            # Remove common prefixes
-            clean_label = re.sub(r'^the\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'^additional\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'^insured\'s\s+', '', clean_label, flags=re.IGNORECASE)
-            clean_label = re.sub(r'^applicant\'s\s+', '', clean_label, flags=re.IGNORECASE)
-            
-            # Clean up spaces and punctuation
-            clean_label = re.sub(r'\s+', ' ', clean_label).strip()
-            clean_label = clean_label.rstrip(':').rstrip('?').rstrip('.')
-            
-            # Skip if label is garbage
-            if not clean_label or len(clean_label) < 3:
-                continue
-            
-            # Known field mappings for better questions
-            field_mappings = {
-                "additional interest": "Who is the additional interest?",
-                "additional insured": "Who is the additional insured?",
-                "certificate holder": "Who is the certificate holder?",
-                "mortgagee": "Who is the mortgagee?",
-                "loss payee": "Who is the loss payee?",
-                "applicant name": "What is your business's full legal name?",
-                "dba name": "Does your business operate under any other name?",
-            }
-            
-            # Check for known mappings
-            question = None
-            for key, mapped_q in field_mappings.items():
-                if key in clean_label:
-                    question = mapped_q
-                    break
-            
-            # If no mapping found, generate question
-            if not question:
-                if "name" in clean_label:
-                    question = f"What is the {clean_label}?"
-                elif "date" in clean_label:
-                    question = f"What is the {clean_label}? (MM/DD/YYYY)"
-                elif "address" in clean_label:
-                    question = f"What is the full {clean_label}?"
-                elif "phone" in clean_label:
-                    question = f"What is the {clean_label} number?"
-                elif "email" in clean_label:
-                    question = f"What is the {clean_label} address?"
-                elif "fein" in clean_label or "tax" in clean_label:
-                    question = "What is your Federal Tax ID (FEIN)?"
-                elif "revenue" in clean_label:
-                    question = "What is your annual revenue? (in USD)"
-                elif "payroll" in clean_label:
-                    question = "What is your annual payroll? (in USD)"
-                elif "signature" in clean_label:
-                    question = "Please provide your full name as signature:"
-                elif "yes" in clean_label or "no" in clean_label:
-                    question = f"Please answer: {clean_label}? (Yes/No)"
-                    input_type = "checkbox"
-                else:
-                    # Capitalize first letter
-                    clean_label = clean_label[0].upper() + clean_label[1:] if len(clean_label) > 1 else clean_label
-                    question = f"Please provide the {clean_label}:"
-            
-            input_type = "text"
+        producer_name = producer['full_name'] if producer else 'Your agent'
+        
+        # Client link
+        client_link = f"{frontend_url}/client-questionnaire/{arq['token']}"
+        
+        # Reminder email
+        subject = f"Reminder: Insurance information needed for {producer_name}"
+        
+        body_html = f"""
+        <div style="font-family:Arial,sans-serif;max-width:500px;margin:0 auto;padding:20px;">
+            <div style="background:#0f172a;padding:20px;border-radius:12px 12px 0 0;">
+                <h2 style="color:#e6007a;margin:0;">acordly</h2>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-top:none;padding:28px;border-radius:0 0 12px 12px;">
+                <p style="color:#475569;margin:0 0 16px 0;">
+                    This is a friendly reminder that <strong>{producer_name}</strong> is still waiting for a few details 
+                    to complete your commercial insurance application.
+                </p>
+                <p style="color:#475569;margin:0 0 24px 0;">
+                    Please click the button below to answer the questions. It will only take a couple of minutes.
+                </p>
+                <div style="text-align:center;margin:28px 0;">
+                    <a href="{client_link}" 
+                       style="background:#e6007a;color:#fff;padding:12px 28px;
+                              text-decoration:none;border-radius:8px;font-weight:600;
+                              font-size:15px;display:inline-block;">
+                        Complete Your Questionnaire →
+                    </a>
+                </div>
+                <p style="color:#94a3b8;font-size:12px;">
+                    This link expires on {arq['expires_at'][:10] if arq['expires_at'] else '7 days'}
+                </p>
+            </div>
+            <p style="text-align:center;color:#94a3b8;font-size:11px;margin-top:16px;">
+                Powered by acordly.ai
+            </p>
+        </div>
+        """
+        
+        body_txt = f"""Hello,
 
-        questions.append({
-            "field_name": f["field_name"],
-            "form_name": f["form_name"],
-            "field_label": f["field_label"],
-            "question": question,
-            "field_type": input_type,
-            "current_value": f["current_value"]
-        })
+This is a friendly reminder that {producer_name} is still waiting for a few details to complete your commercial insurance application.
+
+Please visit the link below to answer the questions:
+{client_link}
+
+This link expires on {arq['expires_at'][:10] if arq['expires_at'] else '7 days'}
+
+— acordly.ai
+"""
+        
+        # Send email
+        _send_generic_email(arq['email'], subject, body_txt, body_html)
+        
+        # Update reminder count
+        cur.execute("""
+            UPDATE arq_sessions 
+            SET reminder_count = reminder_count + 1, 
+                reminder_sent = 1,
+                last_reminder_at = %s 
+            WHERE id = %s
+        """, (now.isoformat(), arq['id']))
+        conn.commit()
+        
+        reminders_sent += 1
+        logger.info(f"Auto reminder sent to {arq['email']} for session {arq['session_id']}")
     
-    return {
-        "success": True, 
-        "questions": questions,
-        "total_missing": len(missing_fields)
-    }
+    cur.close()
+    conn.close()
+    
+    return {"success": True, "reminders_sent": reminders_sent}

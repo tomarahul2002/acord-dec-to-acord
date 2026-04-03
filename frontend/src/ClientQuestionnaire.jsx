@@ -381,6 +381,38 @@ function ClientQuestionnaire() {
           }}>
             Your answers will be sent directly to your insurance agent. The information will be used to complete your insurance forms.
           </p>
+          
+          {/* Footer - Powered by Acordly */}
+          <footer style={{
+            marginTop: '24px',
+            paddingTop: '16px',
+            textAlign: 'center',
+            borderTop: '1px solid #e2e8f0'
+          }}>
+            <p style={{
+              fontSize: '11px',
+              color: '#94a3b8',
+              margin: 0,
+              padding: '8px 0 4px 0'
+            }}>
+              Powered by{' '}
+              <a 
+                href="https://acordly.ai" 
+                target="_blank" 
+                rel="noopener noreferrer"
+                style={{
+                  color: '#e6007a',
+                  textDecoration: 'none',
+                  fontWeight: '600'
+                }}
+                onMouseEnter={(e) => e.target.style.textDecoration = 'underline'}
+                onMouseLeave={(e) => e.target.style.textDecoration = 'none'}
+              >
+                acordly.ai
+              </a>
+            </p>
+          </footer>
+
         </div>
       </div>
       
