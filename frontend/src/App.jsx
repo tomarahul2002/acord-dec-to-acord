@@ -315,16 +315,88 @@ function AppContent() {
       });
   }, []);
 
-  // ── Producer notification resume handler ──────────────────────
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const resumeSid = params.get('resume_session');
-    if (!resumeSid) return;
-    window.history.replaceState({}, '', '/');
-    if (!token) return;
-    setResumeSessionId(resumeSid);
-    setShowModal(true);
-  }, [token]);
+  
+   
+    // ── Producer notification resume handler ──────────────────────
+    useEffect(() => {
+      const params = new URLSearchParams(window.location.search);
+      const resumeSid = params.get('resume_session');
+      
+      console.log('🔍 Checking URL for resume_session:', resumeSid);
+      
+      if (!resumeSid) return;
+      
+      console.log('✅ Found resume_session in URL:', resumeSid);
+      
+      // Remove from URL without page reload
+      window.history.replaceState({}, '', '/');
+      
+      // Check if user is logged in
+      if (token && user) {
+        console.log('✅ User logged in, opening modal with session:', resumeSid);
+        setResumeSessionId(resumeSid);
+        setShowModal(true);
+      } else if (token) {
+        // Token exists but user not loaded yet
+        console.log('⏳ Token exists, waiting for user data...');
+        const checkUser = setInterval(() => {
+          if (user) {
+            clearInterval(checkUser);
+            console.log('✅ User loaded, opening modal');
+            setResumeSessionId(resumeSid);
+            setShowModal(true);
+          }
+        }, 100);
+        setTimeout(() => clearInterval(checkUser), 5000);
+      } else {
+        // Not logged in - save to localStorage and show login
+        console.log('🔐 User not logged in, saving to localStorage');
+        localStorage.setItem('acordly_resume_session', resumeSid);
+        setShowAuthModal(true);
+      }
+    }, [token, user]);  // ✅ IMPORTANT: Add user to dependency array
+
+    // ── Login ke baad resume session check ─────────────────────────
+    useEffect(() => {
+      const savedResumeSession = localStorage.getItem('acordly_resume_session');
+      console.log('🔍 Checking saved resume session:', savedResumeSession);
+      
+      if (savedResumeSession && token && user) {
+        console.log('🔄 Restoring saved session after login:', savedResumeSession);
+        localStorage.removeItem('acordly_resume_session');
+        setResumeSessionId(savedResumeSession);
+        setShowModal(true);
+      }
+    }, [token, user]);
+
+
+    // AppContent component mein yeh useEffect add karo
+    useEffect(() => {
+      const handleHashChange = () => {
+        const hash = window.location.hash;
+        if (hash.startsWith('#resume=')) {
+          const resumeSid = hash.replace('#resume=', '');
+          console.log('✅ Hash resume detected:', resumeSid);
+          window.location.hash = '';
+          
+          if (token && user) {
+            setResumeSessionId(resumeSid);
+            setShowModal(true);
+          } else if (token) {
+            localStorage.setItem('acordly_resume_session', resumeSid);
+            // Wait for user to load
+          } else {
+            localStorage.setItem('acordly_resume_session', resumeSid);
+            setShowAuthModal(true);
+          }
+        }
+      };
+      
+      window.addEventListener('hashchange', handleHashChange);
+      handleHashChange(); // Check on mount
+      
+      return () => window.removeEventListener('hashchange', handleHashChange);
+    }, [token, user]);
 
   const handleGetStarted = () => user ? setShowModal(true) : setShowAuthModal(true);
 
@@ -967,6 +1039,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   const [pdfRefreshKey, setPdfRefreshKey] = useState(0);
   const [clientFilledFields, setClientFilledFields] = useState({});
   const pollIntervalRef = useRef(null);
+  const prevFieldStateRef = useRef({});
 
   const SQS_LABELS = {
     structural_completeness: 'Structural Completeness',
@@ -1010,32 +1083,71 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
   };
   
   useEffect(() => {
-    if (!resumeSessionId) return;
+    console.log('🎯 AcordModal resumeSessionId effect triggered:', resumeSessionId);
+    
+    if (!resumeSessionId) {
+      setStep('upload');
+      return;
+    }
+    
     setLoading(true);
     setProcessingStage('Restoring your session...');
+    
     fetch(`${API_BASE}/api/session/${resumeSessionId}`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
-      .then(r => r.ok ? r.json() : null)
+      .then(r => {
+        if (!r.ok) throw new Error('Session not found');
+        return r.json();
+      })
       .then(data => {
         if (data && data.generated_forms && Object.keys(data.generated_forms).length > 0) {
           const generated = data.generated_forms;
           setGeneratedForms(generated);
+          
+          // ✅✅✅ YAHAN SE COPY KARO (Client-filled fields detection) ✅✅✅
+          const clientFilledFieldsMap = {};
+          Object.keys(generated).forEach(fid => {
+            const formData = generated[fid];
+            const confidence = formData?.confidence || {};
+            const clientFilled = Object.keys(confidence).filter(fieldName => confidence[fieldName] === 'filled');
+            clientFilledFieldsMap[fid] = clientFilled;
+            console.log(`Form ${fid}: ${clientFilled.length} client-filled fields (from confidence map)`);
+          });
+          setClientFilledFields(clientFilledFieldsMap);
+          // ✅✅✅ YAHAN TAK ✅✅✅
+          
+          const initialState = {};
+          Object.keys(generated).forEach(fid => {
+            initialState[fid] = generated[fid]?.field_state || generated[fid]?.mapped || {};
+          });
+          prevFieldStateRef.current = initialState;
+          
           setCrossIssues(data.cross_issues || []);
           const firstId = Object.keys(generated)[0];
           setActiveFormId(firstId);
+          
           const readyMap = {};
           Object.keys(generated).forEach(fid => { readyMap[fid] = false; });
           setPdfLoading(readyMap);
+          
+          setSessionId(resumeSessionId);
           setStep('editor');
         } else {
           setStep('upload');
           setSessionId(null);
         }
       })
-      .catch(() => { setStep('upload'); setSessionId(null); })
-      .finally(() => { setLoading(false); setProcessingStage(''); });
-  }, [resumeSessionId]);
+      .catch(err => {
+        console.error('Session restore failed:', err);
+        setStep('upload');
+        setSessionId(null);
+      })
+      .finally(() => { 
+        setLoading(false); 
+        setProcessingStage(''); 
+      });
+  }, [resumeSessionId, token]);
 
   useEffect(() => {
     const el = dropRef.current;
@@ -1080,44 +1192,65 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
       const data = await res.json();
       if (data && data.generated_forms) {
         
-        // *** Client-filled fields detect karo ***
         const newClientFilledFields = {};
+        
         Object.keys(data.generated_forms).forEach(fid => {
           const newForm = data.generated_forms[fid];
-          const oldForm = generatedForms[fid];
-          if (!oldForm) return;
+          const oldState = prevFieldStateRef.current[fid] || {};
+          const newState = newForm?.field_state || newForm?.mapped || {};
+          const confidence = newForm?.confidence || {};
           
-          const oldState = oldForm.field_state || oldForm.mapped || {};
-          const newState = newForm.field_state || newForm.mapped || {};
+          const clientFilled = [];
           
-          newClientFilledFields[fid] = [];
+          // ✅ Track fields that changed from empty to filled
           Object.keys(newState).forEach(fieldName => {
-            const oldVal = oldState[fieldName];
-            const newVal = newState[fieldName];
-            // Value nahi thi pehle, ab hai → client ne fill kiya
-            const wasEmpty = !oldVal || String(oldVal).trim() === '' || 
-                            String(oldVal) === 'null' || String(oldVal) === 'None';
-            const nowFilled = newVal && String(newVal).trim() !== '' && 
-                            String(newVal) !== 'null' && String(newVal) !== 'None';
-            if (wasEmpty && nowFilled) {
-              newClientFilledFields[fid].push(fieldName);
+            const oldVal = String(oldState[fieldName] || '').trim();
+            const newVal = String(newState[fieldName] || '').trim();
+            const confStatus = confidence[fieldName];
+            
+            const wasEmpty = !oldVal || oldVal === 'null' || oldVal === 'None' || oldVal === '';
+            const nowFilled = newVal && newVal !== 'null' && newVal !== 'None' && newVal !== '';
+            
+            // ✅ Client filled if:
+            // 1. Field was empty before AND now has value
+            // 2. OR confidence status is 'filled'
+            if ((wasEmpty && nowFilled) || confStatus === 'filled') {
+              if (!clientFilled.includes(fieldName)) {
+                clientFilled.push(fieldName);
+                console.log(`🟢 Client filled: ${fid} → ${fieldName} (wasEmpty:${wasEmpty}, nowFilled:${nowFilled}, conf:${confStatus})`);
+              }
             }
           });
+          
+          newClientFilledFields[fid] = clientFilled;
+          console.log(`Form ${fid}: ${clientFilled.length} client-filled fields detected`);
         });
         
-        setClientFilledFields(newClientFilledFields);  // ← new state
         setGeneratedForms(data.generated_forms);
         setCrossIssues(data.cross_issues || []);
+        setClientFilledFields(newClientFilledFields);
+        
+        const newPrevState = {};
+        Object.keys(data.generated_forms).forEach(fid => {
+          newPrevState[fid] = data.generated_forms[fid]?.field_state || 
+                            data.generated_forms[fid]?.mapped || {};
+        });
+        prevFieldStateRef.current = newPrevState;
+        
         setPdfRefreshKey(prev => prev + 1);
-        setError('✅ Forms updated with client answers!');
-        setTimeout(() => setError(null), 3000);
+        
+        const totalClientFilled = Object.values(newClientFilledFields).flat().length;
+        if (totalClientFilled > 0) {
+          setError(`✅ ${totalClientFilled} field(s) updated by client!`);
+          setTimeout(() => setError(null), 3000);
+        }
       }
     } catch (err) {
+      console.error('Refresh failed:', err);
       setError('Failed to refresh forms.');
       setTimeout(() => setError(null), 3000);
     }
   };
-
 
   const handleSendToEpic = async (formId) => {
     if (!formId || !sessionId) return;
@@ -1313,7 +1446,7 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
     setLoading(true); setError(null);
     setProcessingStage(`Generating ${ids.length} form${ids.length > 1 ? 's' : ''}...`);
     try {
-      const res  = await fetch(`${API_BASE}/api/select-forms-bulk`, {
+      const res = await fetch(`${API_BASE}/api/select-forms-bulk`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ session_id: sessionId, form_ids: ids }),
       });
@@ -1330,7 +1463,19 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
       const firstId = data.form_ids?.[0] || null;
       setActiveFormId(firstId);
       setStep('editor');
-
+      
+      // ✅ FIX: Initialize prevFieldStateRef with ORIGINAL mapped values (field_state doesn't exist yet)
+      const initialState = {};
+      Object.keys(data.generated || {}).forEach(fid => {
+        // ✅ Use mapped values as initial state (field_state will be created after edits)
+        initialState[fid] = data.generated[fid]?.mapped || {};
+      });
+      prevFieldStateRef.current = initialState;
+      
+      // ✅ Reset clientFilledFields to empty (no client edits yet)
+      setClientFilledFields({});
+      
+      // ✅ Reset pdf loading states
       const readyMap = {};
       (data.form_ids || []).forEach(fid => { readyMap[fid] = false; });
       setPdfLoading(readyMap);
@@ -1916,11 +2061,18 @@ function AcordModal({ onClose, user, token, onUserUpdate, onShowUpgrade, resumeS
           questions={arqQuestions}
           onClose={() => setShowARQModal(false)}
           onSuccess={() => {
-            setShowARQModal(false);
-            refreshGeneratedForms();
-            setError('✅ Questionnaire sent successfully! Client will receive an email.');
-            setTimeout(() => setError(null), 5000);
-          }}
+              setShowARQModal(false);
+              // ✅ Force multiple refreshes to ensure green highlight appears
+              setTimeout(() => {
+                refreshGeneratedForms();
+                setPdfRefreshKey(prev => prev + 1);
+              }, 500);
+              setTimeout(() => {
+                refreshGeneratedForms();
+              }, 2000);
+              setError('✅ Questionnaire submitted! Forms updated with client answers.');
+              setTimeout(() => setError(null), 5000);
+            }}
         />
       )}
     </div>
@@ -2386,151 +2538,14 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, cl
         renderTask.current = task;
         await task.promise;
 
-        const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
-          const overlay = overlayRef.current;
-          if (!overlay) return;
-          overlay.innerHTML = '';
-          overlay.style.width  = canvasW + 'px';
-          overlay.style.height = canvasH + 'px';
-
-          const pd         = pageDims[pageNum - 1];
-          const pageHeight = pd ? pd.height : canvasH / scale;
-          const pageFields = fields.filter(f => f.page === pageNum - 1);
-
-          pageFields.forEach(field => {
-            const { x, y, width, height } = field.rect;
-            const cx = x * scale;
-            const cy = (pageHeight - y - height) * scale;
-            const cw = Math.max(width  * scale, 18);
-            const ch = Math.max(height * scale, 14);
-            const fs = Math.max(8, Math.min(ch * 0.58, 13));
-
-            const wrap = document.createElement('div');
-            
-            const highlightType = highlights[field.name];
-            
-            let backgroundColor = 'transparent';
-            let borderColor = '#ccc';
-            let borderWidth = '1px';
-            let borderStyle = 'solid';
-
-            // Client-filled fields — GREEN highlight (highest priority)
-            const isClientFilled = clientFilledFields.includes(field.name);
-
-            if (isClientFilled) {
-              borderColor = '#10b981';   // Green
-              borderWidth = '2px';
-              backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green bg
-            }
-            else if (highlightType === 'missing') {
-              borderColor = '#f59e0b';
-              borderWidth = '2px';
-              if (editMode) {
-                backgroundColor = 'rgba(245, 158, 11, 0.25)';
-              }
-            }
-            else if (highlightType === 'questionable') {
-              borderColor = '#ec489a';
-              borderWidth = '2px';
-              if (editMode) {
-                backgroundColor = 'rgba(236, 72, 153, 0.2)';
-              }
-            }
-
-            wrap.style.cssText = `
-              position:absolute; left:${cx}px; top:${cy}px;
-              width:${cw}px; height:${ch}px;
-              pointer-events:${editMode ? 'all' : 'none'};
-              border: ${borderWidth} ${borderStyle} ${borderColor};
-              border-radius: 2px;
-              background-color: ${backgroundColor};
-              box-sizing: border-box;
-              transition: all 0.1s ease;
-            `;
-            
-            if (!editMode) {
-              if (highlightType === 'missing') {
-                wrap.title = '⚠️ Required field - Signature & Date must be filled. Click Edit to fill.';
-              } else if (highlightType === 'questionable') {
-                wrap.title = '❓ This field may need review - contains placeholder or suspicious data. Click Edit to fix.';
-              }
-            }
-
-            const val = liveValues[field.name] ?? field.value ?? '';
-
-            if (field.type === 'checkbox') {
-              const cb = document.createElement('input');
-              cb.type    = 'checkbox';
-              cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
-              cb.disabled = !editMode;
-              cb.style.cssText = `
-                position:absolute; top:50%; left:50%;
-                transform:translate(-50%,-50%);
-                width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
-                margin:0; cursor:${editMode ? 'pointer' : 'default'};
-                opacity:${editMode ? 1 : 0.5};
-                accent-color:${highlightType === 'missing' ? '#f59e0b' : highlightType === 'questionable' ? '#ec489a' : '#4f7cff'};
-              `;
-              cb.addEventListener('change', e => {
-                fieldValuesRef.current = { ...fieldValuesRef.current, [field.name]: e.target.checked ? 'Yes' : 'Off' };
-                if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
-                window._autoSaveTimer = setTimeout(() => { if (editMode) handleToggleEditMode(); }, 1500);
-              });
-              wrap.appendChild(cb);
-            } else {
-              const inp = document.createElement('input');
-              inp.type        = 'text';
-              inp.value       = val;
-              inp.placeholder = field.placeholder || '';
-              inp.disabled    = !editMode;
-              inp.style.cssText = `
-                width:100%; height:100%; box-sizing:border-box;
-                background: white;
-                border: none;
-                outline: none;
-                border-radius: 2px;
-                font-size:${fs}px; font-family:inherit;
-                color:${editMode ? '#111' : '#333'};
-                padding:2px 4px;
-                cursor:${editMode ? 'text' : 'default'};
-                position:relative;
-                z-index:10;
-              `;
-              inp.addEventListener('input', e => {
-                fieldValuesRef.current = { ...fieldValuesRef.current, [field.name]: e.target.value };
-                if (window._autoSaveTimer) clearTimeout(window._autoSaveTimer);
-                window._autoSaveTimer = setTimeout(() => { if (editMode) handleToggleEditMode(); }, 1500);
-              });
-              wrap.appendChild(inp);
-            }
-            overlay.appendChild(wrap);
-          });
-        };
-
-        buildOverlay(scale, vp.width, vp.height, fieldValuesRef.current, fieldHighlights);
-      } catch (e) {
-        if (e?.name !== 'RenderingCancelledException') setLoadError(true);
-      } finally { setRendering(false); }
-    };
-    render();
-  }, [pdfDoc, pageNum, editMode, fields, pageDims, fieldHighlights]);
-
-  useEffect(() => {
-    if (!canvasRef.current || !overlayRef.current || !fieldsLoaded) return;
-    const canvas = canvasRef.current;
-    const pd     = pageDims[pageNum - 1];
-    if (!pd || canvas.width === 0) return;
-    const avail = containerRef.current ? containerRef.current.clientWidth - 48 : 720;
-    const scale = Math.min(2.2, Math.max(1.0, avail / pd.width));
-    
     const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
       const overlay = overlayRef.current;
       if (!overlay) return;
       overlay.innerHTML = '';
-      overlay.style.width  = canvasW + 'px';
+      overlay.style.width = canvasW + 'px';
       overlay.style.height = canvasH + 'px';
 
-      const pd         = pageDims[pageNum - 1];
+      const pd = pageDims[pageNum - 1];
       const pageHeight = pd ? pd.height : canvasH / scale;
       const pageFields = fields.filter(f => f.page === pageNum - 1);
 
@@ -2538,35 +2553,36 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, cl
         const { x, y, width, height } = field.rect;
         const cx = x * scale;
         const cy = (pageHeight - y - height) * scale;
-        const cw = Math.max(width  * scale, 18);
+        const cw = Math.max(width * scale, 18);
         const ch = Math.max(height * scale, 14);
         const fs = Math.max(8, Math.min(ch * 0.58, 13));
 
         const wrap = document.createElement('div');
+        
         const highlightType = highlights[field.name];
+        
+        // ✅ HIGHEST PRIORITY: Client-filled fields (Green)
+        const isClientFilled = clientFilledFields.includes(field.name);
         
         let backgroundColor = 'transparent';
         let borderColor = '#ccc';
         let borderWidth = '1px';
         let borderStyle = 'solid';
 
-        // Client-filled fields — GREEN highlight (highest priority)
-        const isClientFilled = clientFilledFields.includes(field.name);
-
         if (isClientFilled) {
-          borderColor = '#10b981';   // Green
+          borderColor = '#10b981';   // ✅ Green
           borderWidth = '2px';
-          backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green bg
+          backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green background
         }
         else if (highlightType === 'missing') {
-          borderColor = '#f59e0b';
+          borderColor = '#f59e0b';   // 🟡 Yellow (required fields)
           borderWidth = '2px';
           if (editMode) {
             backgroundColor = 'rgba(245, 158, 11, 0.25)';
           }
         }
         else if (highlightType === 'questionable') {
-          borderColor = '#ec489a';
+          borderColor = '#ec489a';   // 🩷 Pink (low confidence)
           borderWidth = '2px';
           if (editMode) {
             backgroundColor = 'rgba(236, 72, 153, 0.2)';
@@ -2588,7 +2604,7 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, cl
 
         if (field.type === 'checkbox') {
           const cb = document.createElement('input');
-          cb.type    = 'checkbox';
+          cb.type = 'checkbox';
           cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
           cb.disabled = !editMode;
           cb.style.cssText = `
@@ -2601,9 +2617,9 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, cl
           wrap.appendChild(cb);
         } else {
           const inp = document.createElement('input');
-          inp.type        = 'text';
-          inp.value       = val;
-          inp.disabled    = !editMode;
+          inp.type = 'text';
+          inp.value = val;
+          inp.disabled = !editMode;
           inp.style.cssText = `
             width:100%; height:100%; box-sizing:border-box;
             background: white;
@@ -2622,9 +2638,126 @@ function PDFJsViewer({ pdfUrl, formName, onFormNav, sessionId, formId, token, cl
         overlay.appendChild(wrap);
       });
     };
+
+        buildOverlay(scale, vp.width, vp.height, fieldValuesRef.current, fieldHighlights);
+      } catch (e) {
+        if (e?.name !== 'RenderingCancelledException') setLoadError(true);
+      } finally { setRendering(false); }
+    };
+    render();
+  }, [pdfDoc, pageNum, editMode, fields, pageDims, fieldHighlights]);
+
+  useEffect(() => {
+    if (!canvasRef.current || !overlayRef.current || !fieldsLoaded) return;
+    const canvas = canvasRef.current;
+    const pd     = pageDims[pageNum - 1];
+    if (!pd || canvas.width === 0) return;
+    const avail = containerRef.current ? containerRef.current.clientWidth - 48 : 720;
+    const scale = Math.min(2.2, Math.max(1.0, avail / pd.width));
+    
+  const buildOverlay = (scale, canvasW, canvasH, liveValues, highlights) => {
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    overlay.innerHTML = '';
+    overlay.style.width = canvasW + 'px';
+    overlay.style.height = canvasH + 'px';
+
+    const pd = pageDims[pageNum - 1];
+    const pageHeight = pd ? pd.height : canvasH / scale;
+    const pageFields = fields.filter(f => f.page === pageNum - 1);
+
+    pageFields.forEach(field => {
+      const { x, y, width, height } = field.rect;
+      const cx = x * scale;
+      const cy = (pageHeight - y - height) * scale;
+      const cw = Math.max(width * scale, 18);
+      const ch = Math.max(height * scale, 14);
+      const fs = Math.max(8, Math.min(ch * 0.58, 13));
+
+      const wrap = document.createElement('div');
+      
+      const highlightType = highlights[field.name];
+      
+      // ✅ HIGHEST PRIORITY: Client-filled fields (Green)
+      const isClientFilled = clientFilledFields.includes(field.name);
+      
+      let backgroundColor = 'transparent';
+      let borderColor = '#ccc';
+      let borderWidth = '1px';
+      let borderStyle = 'solid';
+
+      if (isClientFilled) {
+        borderColor = '#10b981';   // ✅ Green
+        borderWidth = '2px';
+        backgroundColor = 'rgba(16, 185, 129, 0.15)';  // Light green background
+      }
+      else if (highlightType === 'missing') {
+        borderColor = '#f59e0b';   // 🟡 Yellow (required fields)
+        borderWidth = '2px';
+        if (editMode) {
+          backgroundColor = 'rgba(245, 158, 11, 0.25)';
+        }
+      }
+      else if (highlightType === 'questionable') {
+        borderColor = '#ec489a';   // 🩷 Pink (low confidence)
+        borderWidth = '2px';
+        if (editMode) {
+          backgroundColor = 'rgba(236, 72, 153, 0.2)';
+        }
+      }
+
+      wrap.style.cssText = `
+        position:absolute; left:${cx}px; top:${cy}px;
+        width:${cw}px; height:${ch}px;
+        pointer-events:${editMode ? 'all' : 'none'};
+        border: ${borderWidth} ${borderStyle} ${borderColor};
+        border-radius: 2px;
+        background-color: ${backgroundColor};
+        box-sizing: border-box;
+        transition: all 0.1s ease;
+      `;
+      
+      const val = liveValues[field.name] ?? field.value ?? '';
+
+      if (field.type === 'checkbox') {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = val === 'Yes' || val === 'true' || val === '1' || val === 'On';
+        cb.disabled = !editMode;
+        cb.style.cssText = `
+          position:absolute; top:50%; left:50%;
+          transform:translate(-50%,-50%);
+          width:${Math.min(ch*0.7,13)}px; height:${Math.min(ch*0.7,13)}px;
+          margin:0; cursor:${editMode ? 'pointer' : 'default'};
+          opacity:${editMode ? 1 : 0.5};
+        `;
+        wrap.appendChild(cb);
+      } else {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = val;
+        inp.disabled = !editMode;
+        inp.style.cssText = `
+          width:100%; height:100%; box-sizing:border-box;
+          background: white;
+          border: none;
+          outline: none;
+          border-radius: 2px;
+          font-size:${fs}px; font-family:inherit;
+          color:${editMode ? '#111' : '#333'};
+          padding:2px 4px;
+          cursor:${editMode ? 'text' : 'default'};
+          position:relative;
+          z-index:10;
+        `;
+        wrap.appendChild(inp);
+      }
+      overlay.appendChild(wrap);
+    });
+  };
     
     buildOverlay(scale, canvas.width, canvas.height, fieldValuesRef.current, fieldHighlights);
-  }, [pageNum, editMode, fields, fieldsLoaded, pageDims, fieldHighlights]);
+  }, [pageNum, editMode, fields, fieldsLoaded, pageDims, fieldHighlights, clientFilledFields]);
 
   const handleToggleEditMode = async () => {
     if (editMode) {

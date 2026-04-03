@@ -3484,9 +3484,14 @@ async def get_session(
     session_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Return lightweight session data for frontend session resume (after overage redirect)."""
+    """Return lightweight session data for frontend session resume."""
     proc_session = get_processing_session(session_id)
-    generated    = proc_session.get("generated_forms", {})
+    generated = proc_session.get("generated_forms", {})
+    
+    # ✅ Ensure user_id matches
+    if proc_session.get('user_id') != current_user['id']:
+        raise HTTPException(403, "Session does not belong to this user")
+    
     summary = {}
     for fid, r in generated.items():
         summary[fid] = {
@@ -3494,13 +3499,13 @@ async def get_session(
             "form_name": r.get("form_name", fid),
             "form":      r.get("form", {}),
             "sqs":       r.get("sqs", {}),
+            "field_state": r.get("field_state") or r.get("mapped", {}),
         }
     return JSONResponse({
         "session_id":     session_id,
         "generated_forms": summary,
         "cross_issues":   proc_session.get("cross_issues_last", []),
     })
-
 
 @app.get("/api/download-pdf/{session_id}/{form_id}")
 async def download_pdf(
@@ -4628,7 +4633,7 @@ async def submit_arq_answers(
             # Frontend URL — producer directly PDF preview page pe jaaye
             frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
             # Session resume link — overage redirect jaisi hi logic
-            resume_link = f"{frontend_url}/?resume_session={session_id}"
+            resume_link = f"{frontend_url}/#resume={session_id}"
             
             # Fields jo fill hue
             filled_fields_list = "\n".join([
