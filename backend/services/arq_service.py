@@ -83,6 +83,90 @@ _FIELD_QUESTION_MAP = {
 
 
 # ---------------------------------------------------------------------------
+# Static hint map — plain-English guidance shown under each question on the
+# client questionnaire. No AI call needed. Keyed by field_name (exact) or
+# by prefix group label for grouped fields.
+# ---------------------------------------------------------------------------
+_FIELD_HINT_MAP = {
+    # Business basics
+    "applicant_name":           "Enter your company's full registered legal name, e.g. 'Acme Construction LLC'.",
+    "dba_name":                 "If your business operates under a trade name different from its legal name, enter it here, e.g. 'Acme Builders'.",
+    "mailing_address":          "Enter the address where your business receives mail, e.g. '123 Main St, Austin, TX 78701'.",
+    "physical_address":         "Enter the street address where your business actually operates. Leave blank if it's the same as your mailing address.",
+    "contact_name":             "Enter the full name of the person handling this insurance application, e.g. 'Jane Smith'.",
+    "contact_phone":            "Enter a direct phone number including area code, e.g. '(512) 555-1234'.",
+    "contact_email":            "Enter the email address your agent should use to reach you, e.g. 'jane@acmecorp.com'.",
+    "fein":                     "This is your 9-digit IRS Employer Identification Number — find it on any IRS letter or your prior tax return, e.g. '12-3456789'.",
+    "entity_type":              "Choose how your business is legally structured, e.g. 'LLC', 'Corporation', 'Sole Proprietor', or 'Partnership'.",
+    "effective_date":           "Enter the date you want coverage to begin in MM/DD/YYYY format, e.g. '06/01/2025'.",
+    "expiration_date":          "Enter the date you want coverage to end in MM/DD/YYYY format, e.g. '06/01/2026'.",
+    "policy_number":            "Enter just the policy number from your insurance documents, e.g. 'GL-123456'. Write 'None' if you don't have one.",
+    "lines_of_business":        "List the types of coverage you need, e.g. 'General Liability, Commercial Property'.",
+    "total_revenue":            "Enter your business's total annual sales or income, e.g. '$500,000'. Use your most recent full year.",
+    "total_payroll":            "Enter the total gross wages paid to all employees in a year, e.g. '$200,000'. Found on your W-3 or payroll summary.",
+    "num_employees":            "Enter the total number of people currently employed, including part-time workers, e.g. '12'.",
+    "operations_description":   "Describe what your business does in 2–3 sentences, e.g. 'We install residential roofing and gutters in the Austin metro area'.",
+    "prior_carrier":            "Enter the name of your current or most recent insurance company, e.g. 'Hartford' or 'Travelers'. Write 'None' if you've never had coverage.",
+    "naics_code":               "This is a 6-digit industry code — leave blank if unsure, your agent can look it up, e.g. '238160' for roofing contractors.",
+    "sic_code":                 "This is a 4-digit older industry code — leave blank if unsure, e.g. '1761' for roofing.",
+    "years_in_business":        "Enter the number of years your business has been operating, e.g. '7'.",
+    # GL
+    "gl_limits":                "Enter your desired coverage limits, e.g. '$1,000,000 per occurrence / $2,000,000 aggregate'. Your agent can advise if unsure.",
+    "gl_each_occurrence":       "Enter the max payout for a single incident, e.g. '$1,000,000'.",
+    "gl_aggregate":             "Enter the total max payout across all claims in a policy year, e.g. '$2,000,000'.",
+    "gl_deductible":            "Enter how much you'd pay out of pocket before insurance covers the rest, e.g. '$500' or '$0' for no deductible.",
+    "gl_class_codes":           "Describe the type of work your business performs — your agent will assign the classification code, e.g. 'residential painting contractor'.",
+    "retro_date":               "If your policy has been active without gaps since a certain date, enter that original start date, e.g. '01/01/2018'. Leave blank if unsure.",
+    "additional_insured":       "List any landlords, clients, or partners who need to be named on your policy, e.g. 'City of Austin, 123 City Hall Ave'.",
+    # Property
+    "property_building_value":  "Estimate the cost to completely rebuild the building from scratch today (not market value), e.g. '$800,000'.",
+    "property_bpp_value":       "Estimate the total value of all equipment, furniture, and inventory inside the building, e.g. '$150,000'.",
+    "construction_type":        "Describe the main material your building is made of, e.g. 'Wood Frame', 'Brick', 'Concrete Block', or 'Steel'.",
+    "occupancy_type":           "Describe how the building is used day-to-day, e.g. 'Office', 'Retail Store', 'Warehouse', or 'Restaurant'.",
+    "year_built":               "Enter the 4-digit year the building was originally constructed, e.g. '1998'.",
+    "roof_year":                "Enter the 4-digit year the roof was last replaced or significantly repaired, e.g. '2019'.",
+    "sprinkler_system":         "Answer Yes if the building has an active fire sprinkler system installed throughout, No if it does not.",
+    "fire_protection_class":    "Enter your building's fire protection class (1–10) if you know it — your agent can help determine this. Lower numbers mean better protection.",
+    "valuation_method":         "Choose 'Replacement Cost' to be paid the full rebuild cost, or 'Actual Cash Value' to be paid the depreciated value after a loss.",
+    "coinsurance_percentage":   "Enter the minimum insured percentage required by your policy, e.g. '80%'. Your agent can clarify — leave blank if unsure.",
+    "business_income_limit":    "Enter how much monthly income you'd need covered if your business had to temporarily close, e.g. '$20,000 per month'.",
+    "period_of_restoration":    "Estimate how many months it would take to reopen your business after a major loss, e.g. '6 months'.",
+    "property_deductible_aop":  "Enter your deductible for most property claims (All Other Perils), e.g. '$2,500'.",
+    "property_deductible_wind": "Enter your deductible specifically for wind or hail damage claims, e.g. '$5,000'.",
+    "mortgagee_name":           "If a bank holds a mortgage on the building, enter their full name and address, e.g. 'Wells Fargo Bank NA, PO Box 10335, Des Moines IA 50306'.",
+    # Auto
+    "auto_liability_limit":     "Enter your desired liability coverage for business vehicles, e.g. '$1,000,000 combined single limit'.",
+    "auto_deductible_comp":     "Enter what you'd pay out of pocket for non-collision damage like theft or weather, e.g. '$500'.",
+    "auto_deductible_collision": "Enter what you'd pay out of pocket if a business vehicle is in a collision, e.g. '$1,000'.",
+    # WC
+    "wc_payroll":               "Enter the total annual wages paid to employees covered under Workers Comp, e.g. '$350,000'. Found on your payroll records.",
+    "wc_class_codes":           "Describe your employees' job duties — your agent assigns the codes, e.g. 'office staff, field installers, drivers'.",
+    "wc_xmod":                  "Enter your experience modification factor if you have one, e.g. '0.95'. Found on your current WC policy. Leave blank if unknown.",
+    "wc_officer_exclusions":    "List any owners or officers who should be excluded from WC coverage by name, e.g. 'John Smith, Jane Doe'. Leave blank if none.",
+    # Umbrella
+    "umbrella_limit":           "Enter the additional liability limit you want above your other policies, e.g. '$2,000,000'.",
+    "umbrella_sir":             "Enter your self-insured retention (similar to a deductible) for this umbrella policy, e.g. '$10,000'.",
+    # Misc
+    "percent_subcontracted":    "Enter what percentage of your work is performed by subcontractors rather than your own employees, e.g. '30%'.",
+    "num_claims":               "Enter the total number of insurance claims your business has filed in the past 3–5 years, e.g. '2'. Enter '0' if none.",
+    "loss_history_years":       "Enter how many years of claims history you can provide documentation for, e.g. '5'.",
+    "certificate_holder":       "Enter the name and address of anyone who needs a certificate of insurance, e.g. 'ABC Property Management, 456 Oak Ave, Dallas TX 75201'.",
+}
+
+# Hint map for prefix-based grouped fields (keyed by group_label from _FIELD_PREFIX_MAP)
+_PREFIX_HINT_MAP = {
+    "insurer":          "Enter the full legal name of the insurance company, e.g. 'State Farm Fire and Casualty Company'.",
+    "additional party": "Enter the full name and address of the person or company to be listed, e.g. 'City of Austin, 301 W 2nd St, Austin TX 78701'.",
+    "location":         "Enter the complete address for this business location, e.g. '789 Commerce Dr, Houston TX 77001'.",
+    "vehicle":          "Enter the details for this vehicle — year, make, model, and VIN, e.g. '2021 Ford F-150, VIN 1FTFW1E83MFA12345'.",
+    "driver":           "Enter this driver's full name, license number, and date of birth, e.g. 'John Smith, TX-12345678, DOB 05/14/1985'.",
+    "owner":            "Enter this owner's full name, title, and ownership percentage, e.g. 'Jane Doe, President, 60%'.",
+    "claim":            "Enter the date, amount, and a brief description of this claim, e.g. '03/15/2022, $8,500, slip and fall at job site'.",
+    "item":             "Describe the item including make, model, serial number, and value, e.g. 'DeWalt Table Saw, Model DWE7491RS, Serial 123456, Value $600'.",
+}
+
+
+# ---------------------------------------------------------------------------
 # Prefix-pattern map for suffixed/indexed field families.
 # Each entry: (prefix, base_question, group_label)
 # group_label is used to number repeated instances: "1st insurer", "2nd location" etc.
@@ -490,9 +574,20 @@ def generate_arq_questions(
                     field_type = "checkbox"
                     break
 
+        # Resolve static hint — exact field match first, then group label fallback
+        hint = _FIELD_HINT_MAP.get(field_name, "")
+        if not hint:
+            # Strip suffix and try again
+            base_fn = re.sub(r'[_\s]+[a-z]$', '', field_name)
+            base_fn = re.sub(r'[_\s]+\d+$', '', base_fn)
+            hint = _FIELD_HINT_MAP.get(base_fn, "")
+        if not hint and group_label:
+            hint = _PREFIX_HINT_MAP.get(group_label, "")
+
         questions.append({
             "field_name":    field_name,
             "question":      question_text,
+            "hint":          hint,
             "forms":         ", ".join(sorted(set(form_names_list))),
             "form_ids":      list(form_ids),
             "field_type":    field_type,

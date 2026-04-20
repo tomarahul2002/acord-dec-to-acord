@@ -258,6 +258,69 @@ async def submit_arq(token: str, request: Request):
     })
 
 
+@router.post("/chat/{token}")
+async def arq_chat(token: str, request: Request):
+    """
+    Public endpoint — client asks a question about the questionnaire.
+    Groq answers with context of what fields are being asked.
+    Body: { message: str, history: [{role, content}] }
+    """
+    from config.settings import groq_client
+
+    arq = get_arq_by_token(token)
+    if not arq:
+        return JSONResponse({"success": False, "reply": "Session not found."}, status_code=404)
+
+    body    = await request.json()
+    message = body.get("message", "").strip()
+    history = body.get("history", [])  # [{role: "user"|"assistant", content: str}]
+
+    if not message:
+        return JSONResponse({"success": False, "reply": "No message provided."}, status_code=400)
+
+    # Build context from question list
+    question_context = "\n".join(
+        f"- {q['question']}" for q in arq.get("questions", [])
+    )
+
+    system_prompt = f"""You are a friendly insurance assistant helping a business owner complete an insurance application form. 
+The client is currently being asked to provide information for these specific fields:
+
+{question_context}
+
+Your job:
+- Answer questions about what information is needed and why
+- Explain insurance terms in plain English
+- Help them understand where to find the information (tax returns, policy documents, etc.)
+- Keep answers short (2-4 sentences max)
+- Never make up specific numbers or policy details
+- If asked something unrelated to their insurance application, politely redirect them
+
+Be warm, helpful, and use simple language — assume they are not an insurance expert."""
+
+    messages = [{"role": "system", "content": system_prompt}]
+
+    # Include last 6 messages of history to keep context without blowing tokens
+    for h in history[-6:]:
+        if h.get("role") in ("user", "assistant") and h.get("content"):
+            messages.append({"role": h["role"], "content": h["content"]})
+
+    messages.append({"role": "user", "content": message})
+
+    try:
+        response = groq_client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=messages,
+            temperature=0.4,
+            max_tokens=300,
+        )
+        reply = response.choices[0].message.content.strip()
+        return JSONResponse({"success": True, "reply": reply})
+    except Exception as ex:
+        logger.error(f"ARQ chat failed: {ex}")
+        return JSONResponse({"success": False, "reply": "Sorry, I'm having trouble responding right now. Please try again."})
+
+
 @router.get("/status/{arq_id}")
 async def get_arq_status(
     arq_id: str,
